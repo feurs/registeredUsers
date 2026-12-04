@@ -47,3 +47,10 @@ VERIFY_MIN_FRAMES = int(os.environ.get("VERIFY_MIN_FRAMES", 6))
 YAW_FIRST = float(os.environ.get("YAW_FIRST", 0.2))
 YAW_TURNED = float(os.environ.get("YAW_TURNED", 0.25))
 YAW_STRAIGHT = float(os.environ.get("YAW_STRAIGHT", 0.12))
+
+# Text to speech (Piper). Voice files (.onnx + .onnx.json) live in MODELS_DIR.
+TTS_VOICES = {
+    "en": MODELS_DIR / os.environ.get("TTS_VOICE_EN", "en_GB-alba-medium.onnx"),
+    "de": MODELS_DIR / os.environ.get("TTS_VOICE_DE", "de_DE-thorsten-medium.onnx"),
+}
+TTS_MAX_CHARS = 400
