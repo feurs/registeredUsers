@@ -1,0 +1,135 @@
+import { useCallback, useEffect, useState, type SubmitEvent } from 'react'
+import PageHeader from '../components/PageHeader'
+import RoomField from '../components/RoomField'
+import { api, type Guest } from '../lib/api'
+import './Station.css'
+import './Reception.css'
+
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+/** Simulated reception desk: issues signed room cards (QR) and checks guests out. */
+export default function Reception() {
+  const [room, setRoom] = useState('')
+  const [guests, setGuests] = useState<Guest[]>([])
+  const [shown, setShown] = useState<string | null>(null) // user_id of the card on display
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      setGuests(await api.guests())
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }, [])
+
+  useEffect(() => {
+    refresh()
+    // Face status changes when the guest reaches the robot.
+    const id = setInterval(refresh, 3000)
+    return () => clearInterval(id)
+  }, [refresh])
+
+  const issue = async (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      const guest = await api.issueCard(room)
+      setShown(guest.user_id)
+      setRoom('')
+      await refresh()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const checkOut = async (userId: string) => {
+    await api.checkOut(userId).catch(() => {})
+    if (shown === userId) setShown(null)
+    refresh()
+  }
+
+  const card = guests.find((g) => g.user_id === shown)
+
+  return (
+    <>
+      <PageHeader title="Reception desk" />
+      <main className="station">
+        <section className="station__panel">
+          <form className="station__form" onSubmit={issue}>
+            <p className="station__lead">Check a guest in and hand them their room card.</p>
+            <RoomField value={room} onChange={setRoom} disabled={busy} />
+            <div className="station__actions">
+              <button type="submit" className="btn btn--primary btn--large" disabled={!room || busy}>
+                {busy ? 'Issuing…' : 'Issue room card'}
+              </button>
+            </div>
+            {error && (
+              <div className="outcome outcome--err" role="alert">
+                <p>{error}</p>
+              </div>
+            )}
+          </form>
+
+          {card ? (
+            <RoomCard guest={card} />
+          ) : (
+            <p className="meta">Issue a card, or pick one from the list, to show its QR code here.</p>
+          )}
+        </section>
+
+        <section className="station__panel">
+          <h2 className="station__section-title">Checked-in guests</h2>
+          {guests.length === 0 ? (
+            <p className="meta">No guests yet.</p>
+          ) : (
+            <ul className="guests">
+              {guests.map((g) => (
+                <li key={g.user_id} className={g.user_id === shown ? 'guests__item--shown' : undefined}>
+                  <span>
+                    <b>Room {g.room}</b>{' '}
+                    <span className="meta">
+                      {g.user_id}, since {timeOf(g.issued_at)}. {g.enrolled ? 'Face saved.' : 'Not at the robot yet.'}
+                    </span>
+                  </span>
+                  <span className="station__actions">
+                    <button type="button" className="btn" onClick={() => setShown(g.user_id)} disabled={g.user_id === shown}>
+                      Show card
+                    </button>
+                    <button type="button" className="btn" onClick={() => checkOut(g.user_id)}>
+                      Check out
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="meta">
+            Guests and cards live in the server's memory only. Restarting the server checks everyone out and voids
+            all cards.
+          </p>
+        </section>
+      </main>
+    </>
+  )
+}
+
+/** The card a guest receives. Show it on a phone or screen to the robot's camera. */
+function RoomCard({ guest }: { guest: Guest }) {
+  return (
+    <figure className="keycard">
+      <div className="keycard__text">
+        <span className="keycard__hotel">Room card</span>
+        <span className="keycard__room">{guest.room}</span>
+        <span className="keycard__id">{guest.user_id}</span>
+      </div>
+      <img className="keycard__qr" src={guest.qr} alt={`QR code for room ${guest.room}`} />
+      <figcaption className="meta keycard__caption">
+        QR text: <code>{guest.card}</code>
+      </figcaption>
+    </figure>
+  )
+}

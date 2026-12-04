@@ -39,6 +39,18 @@ class FaceScan:
     score: float = 0.0  # detection confidence of the largest face
     box: list[int] | None = None
     feature: np.ndarray | None = None  # 128-number SFace template of the largest face
+    landmarks: np.ndarray | None = None  # 5 x (x, y): right eye, left eye, nose tip, right and left mouth corner
+
+    @property
+    def yaw(self) -> float | None:
+        """Head turn: the nose's offset along the eye line, in inter-eye distances, measured
+        from the middle of the eyes. Positive = the person turned to their left. In-plane
+        rotation and scale cancel out."""
+        if self.landmarks is None:
+            return None
+        right_eye, left_eye, nose = self.landmarks[0], self.landmarks[1], self.landmarks[2]
+        eye_line = left_eye - right_eye
+        return round(float(np.dot(nose - (left_eye + right_eye) / 2, eye_line) / np.dot(eye_line, eye_line)), 3)
 
     @property
     def found(self) -> bool:
@@ -77,6 +89,7 @@ class FaceEngine:
             score=round(float(face[14]), 3),
             box=[round(float(v)) for v in face[:4]],
             feature=feature,
+            landmarks=face[4:14].reshape(5, 2).astype(np.float32),
         )
 
 

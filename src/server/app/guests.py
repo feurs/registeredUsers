@@ -1,10 +1,11 @@
-"""In-memory guest templates and live verification sessions.
+"""In-memory guests and robot sessions.
 
-Nothing is written to disk and no photos are kept: a guest is a room number plus a
-128-number face template. Everything is gone when the server stops, and checkout
-deletes the template right away.
+Nothing is written to disk and no photos are kept. A guest is a card (user id + room)
+and, after their first visit to the robot, a 128-number face template. Everything is
+gone when the server stops; checkout deletes the guest and voids the card.
 """
 
+import random
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -14,52 +15,121 @@ from threading import Lock
 import numpy as np
 
 from . import config
+from .cards import Card
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 @dataclass
 class Guest:
-    room: str
-    feature: np.ndarray
-    checked_in_at: str
+    card: Card
+    feature: np.ndarray | None = None
+    enrolled_at: str | None = None
+
+    @property
+    def enrolled(self) -> bool:
+        return self.feature is not None
 
 
 class GuestStore:
+    """Guests by user id. Only cards in this store are accepted, so checkout voids a card."""
+
     def __init__(self):
         self._guests: dict[str, Guest] = {}
         self._lock = Lock()
 
-    def check_in(self, room: str, feature: np.ndarray) -> Guest:
-        guest = Guest(room, feature, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    def add(self, card: Card) -> Guest:
         with self._lock:
-            self._guests[room] = guest  # checking in again replaces the template
+            guest = self._guests[card.user_id] = Guest(card)
         return guest
 
-    def get(self, room: str) -> Guest | None:
+    def get(self, user_id: str) -> Guest | None:
         with self._lock:
-            return self._guests.get(room)
+            return self._guests.get(user_id)
 
     def all(self) -> list[Guest]:
         with self._lock:
-            return sorted(self._guests.values(), key=lambda g: g.room)
+            return sorted(self._guests.values(), key=lambda g: (g.card.room, g.card.issued_at))
 
-    def check_out(self, room: str) -> bool:
+    def enroll(self, user_id: str, feature: np.ndarray) -> Guest | None:
         with self._lock:
-            return self._guests.pop(room, None) is not None
+            guest = self._guests.get(user_id)
+            if guest:
+                guest.feature, guest.enrolled_at = feature, _now()
+            return guest
+
+    def remove(self, user_id: str) -> bool:
+        with self._lock:
+            return self._guests.pop(user_id, None) is not None
+
+
+@dataclass
+class EnrollSession:
+    """Issued after a valid scan of a card that has no face yet. Used once."""
+
+    user_id: str
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    created: float = field(default_factory=time.monotonic)
+    used: bool = False
+
+
+def pose_of(yaw: float | None, baseline: float | None = None) -> str:
+    """straight / left / right (the person's own left and right), or between / none.
+    Without a baseline only "straight" (within YAW_FIRST) or "between" is possible."""
+    if yaw is None:
+        return "none"
+    if baseline is None:
+        return "straight" if abs(yaw) <= config.YAW_FIRST else "between"
+    turn = yaw - baseline
+    if abs(turn) <= config.YAW_STRAIGHT:
+        return "straight"
+    if turn >= config.YAW_TURNED:
+        return "left"
+    if turn <= -config.YAW_TURNED:
+        return "right"
+    return "between"
+
+
+# Consecutive frames needed to complete each step: the first straight step also gathers
+# identity evidence, so it is held longer.
+HOLD = {"first": 5, "turn": 2, "last": 3}
+
+
+def new_challenge() -> list[str]:
+    turns = ["left", "right"]
+    random.shuffle(turns)
+    return ["straight", *turns, "straight"]
 
 
 @dataclass
 class VerifySession:
-    """Frames sent within `seconds` are compared with the room's template.
-    Accepted when at least `min_frames` arrived and `min_ratio` of them matched.
-    Frames without a face count as misses."""
+    """Issued after a valid scan of an enrolled card. Liveness + identity:
 
+    - Liveness: the guest completes the steps in `steps` (look straight, turn left/right in a
+      random order, look straight). A flat photo or screen cannot turn its head.
+    - Identity: straight-ahead frames are compared with the template; at least `min_frames`
+      of them and `min_ratio` matching. Straight steps only count frames that match, so the
+      same person has to be there before and after the turns.
+
+    Everything must happen within `timeout` seconds of the first frame."""
+
+    user_id: str
     room: str
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    started: float = field(default_factory=time.monotonic)
-    seconds: float = config.VERIFY_SECONDS
+    created: float = field(default_factory=time.monotonic)
+    started: float | None = None
+    timeout: float = config.VERIFY_TIMEOUT
     min_ratio: float = config.VERIFY_MIN_RATIO
     min_frames: int = config.VERIFY_MIN_FRAMES
-    results: list[bool] = field(default_factory=list)
+    steps: list[str] = field(default_factory=new_challenge)
+    step: int = 0
+    streak: int = 0
+    baseline: float | None = None  # the guest's own "straight" yaw, set by the first step
+    _first_yaws: list[float] = field(default_factory=list, repr=False)
+    frames: int = 0  # straight-ahead frames with a face
+    matches: int = 0
     final: dict | None = None
     _lock: Lock = field(default_factory=Lock, repr=False)
 
@@ -67,11 +137,33 @@ class VerifySession:
     def finished(self) -> bool:
         return self.final is not None
 
-    def record(self, match: bool) -> dict:
+    def _hold(self) -> int:
+        if self.step == 0:
+            return HOLD["first"]
+        return HOLD["last"] if self.step == len(self.steps) - 1 else HOLD["turn"]
+
+    def record(self, yaw: float | None, match: bool) -> tuple[str, dict]:
+        """Adds one frame (yaw None = no face). Returns the frame's pose and the status."""
         with self._lock:
-            if not self.finished:
-                self.results.append(match)
-            return self._status()
+            if self.started is None:
+                self.started = time.monotonic()
+            pose = pose_of(yaw, self.baseline)
+            if self.finished:
+                return pose, self.final
+            if pose == "straight":
+                self.frames += 1
+                self.matches += match
+            expected = self.steps[self.step]
+            on_target = pose == expected and (expected != "straight" or match)
+            self.streak = self.streak + 1 if on_target else 0
+            if self.step == 0:
+                self._first_yaws = (self._first_yaws + [yaw])[-self.streak :] if on_target else []
+            if self.streak >= self._hold():
+                if self.step == 0:
+                    self.baseline = round(sum(self._first_yaws) / len(self._first_yaws), 3)
+                self.step += 1
+                self.streak = 0
+            return pose, self._status()
 
     def status(self) -> dict:
         with self._lock:
@@ -80,46 +172,58 @@ class VerifySession:
     def _status(self) -> dict:
         if self.final:
             return self.final
-        elapsed = time.monotonic() - self.started
-        frames = len(self.results)
-        matches = sum(self.results)
+        elapsed = 0.0 if self.started is None else time.monotonic() - self.started
+        done = self.step >= len(self.steps)
         status = {
             "state": "running",
-            "elapsed": round(min(elapsed, self.seconds), 2),
-            "seconds": self.seconds,
-            "frames": frames,
-            "matches": matches,
-            "ratio": round(matches / frames, 3) if frames else 0.0,
+            "elapsed": round(min(elapsed, self.timeout), 2),
+            "seconds": self.timeout,
+            "steps": self.steps,
+            "step": self.step,
+            "baseline": self.baseline,
+            "turn_needed": config.YAW_TURNED,
+            "frames": self.frames,
+            "matches": self.matches,
+            "ratio": round(self.matches / self.frames, 3) if self.frames else 0.0,
             "min_ratio": self.min_ratio,
             "min_frames": self.min_frames,
         }
-        if elapsed < self.seconds:
+        if not done and elapsed < self.timeout:
             return status
-        if frames < self.min_frames:
-            status |= {"state": "rejected", "reason": f"Only {frames} frames arrived in {self.seconds:g} s; at least {self.min_frames} are needed."}
+        if not done:
+            expected = self.steps[self.step]
+            if expected == "straight":
+                reason = "Time ran out: I could not see your face looking straight at the camera."
+            else:
+                reason = f"Time ran out: I asked you to turn your head to your {expected}. A photo or screen cannot do that."
+            status |= {"state": "rejected", "liveness": False, "reason": reason}
+        elif self.frames < self.min_frames:
+            status |= {"state": "rejected", "liveness": True, "reason": f"Only {self.frames} straight-ahead frames; at least {self.min_frames} are needed."}
         elif status["ratio"] < self.min_ratio:
-            status |= {"state": "rejected", "reason": f"At least {self.min_ratio:.0%} of frames must match."}
+            status |= {"state": "rejected", "liveness": True, "reason": f"At least {self.min_ratio:.0%} of straight-ahead frames must match."}
         else:
-            status["state"] = "accepted"
+            status |= {"state": "accepted", "liveness": True}
         self.final = status
         return status
 
 
+Session = EnrollSession | VerifySession
+
+
 class SessionStore:
-    TTL = 120  # seconds a finished or abandoned session is kept
+    TTL = 120  # seconds a session is kept after it was created
 
     def __init__(self):
-        self._sessions: dict[str, VerifySession] = {}
+        self._sessions: dict[str, Session] = {}
         self._lock = Lock()
 
-    def start(self, room: str) -> VerifySession:
-        session = VerifySession(room)
+    def add(self, session: Session) -> Session:
         with self._lock:
             now = time.monotonic()
-            self._sessions = {k: s for k, s in self._sessions.items() if now - s.started < self.TTL}
+            self._sessions = {k: s for k, s in self._sessions.items() if now - s.created < self.TTL}
             self._sessions[session.id] = session
         return session
 
-    def get(self, session_id: str) -> VerifySession | None:
+    def get(self, session_id: str) -> Session | None:
         with self._lock:
             return self._sessions.get(session_id)
