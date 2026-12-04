@@ -1,0 +1,705 @@
+/* Building blocks of the robot screen: bubble, choices, stepper, viewfinder, question, celebration, agents. */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.scene {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.scene__hint {
+  margin: 0;
+  color: var(--mist);
+  font-size: 1rem;
+  text-align: center;
+}
+
+/* ---------- speech bubble ---------- */
+
+.bubble-wrap {
+  position: relative;
+}
+
+.bubble {
+  position: relative;
+  display: grid;
+  margin: 0;
+  padding: 18px 24px;
+  border-radius: 26px;
+  border-top-left-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+  font-size: clamp(1.15rem, 1.8vw, 1.55rem);
+  line-height: 1.35;
+  transform-origin: 0 0;
+}
+
+/* Little tail pointing back at the robot. */
+.bubble::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 0;
+  border-top: 18px solid var(--panel);
+  border-left: 14px solid transparent;
+}
+
+/* The full text reserves the bubble's size; the typed part is drawn on top of it. */
+.bubble__ghost,
+.bubble__text {
+  grid-area: 1 / 1;
+}
+
+.bubble__ghost {
+  visibility: hidden;
+}
+
+.bubble__caret {
+  display: inline-block;
+  width: 3px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--brass-hi);
+  animation: caret 0.8s steps(2) infinite;
+}
+
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* ---------- choice cards ---------- */
+
+.choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.choice {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  align-content: start;
+  gap: 10px;
+  min-height: 210px;
+  padding: 26px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(160deg, var(--panel-2), var(--panel));
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.choice:hover {
+  border-color: var(--brass);
+}
+
+.choice--primary {
+  border-color: var(--brass);
+  background: linear-gradient(150deg, var(--brass-hi), var(--brass) 55%, #b88a33);
+  color: var(--brass-ink);
+  box-shadow: 0 14px 40px rgb(212 168 75 / 0.25);
+}
+
+/* Slow shine across the primary card. */
+.choice--primary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 40%, rgb(255 255 255 / 0.35) 50%, transparent 60%);
+  transform: translateX(-100%);
+  animation: shine 4.5s ease-in-out 1s infinite;
+}
+
+@keyframes shine {
+  30%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.choice__icon svg {
+  width: 52px;
+  height: 52px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.choice__label {
+  font-size: clamp(1.5rem, 2.6vw, 2.2rem);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+.choice__hint {
+  font-size: 1rem;
+  opacity: 0.8;
+}
+
+/* ---------- stepper ---------- */
+
+.stepper {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stepper__track {
+  position: absolute;
+  top: 17px;
+  left: 12.5%;
+  right: 12.5%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.stepper__fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--brass), var(--brass-hi));
+  transform-origin: left;
+}
+
+.stepper__step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--mist);
+}
+
+.stepper__dot {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 3px solid var(--line);
+  background: var(--night);
+  font-weight: 700;
+  transition: background-color 300ms ease, border-color 300ms ease, color 300ms ease;
+}
+
+.stepper__dot svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.stepper__step--current {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.stepper__step--current .stepper__dot {
+  border-color: var(--brass);
+  color: var(--brass-hi);
+  box-shadow: 0 0 0 6px rgb(212 168 75 / 0.15);
+}
+
+.stepper__step--done .stepper__dot {
+  border-color: var(--brass);
+  background: var(--brass);
+  color: var(--brass-ink);
+}
+
+.stepper__step--skipped {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+/* ---------- viewfinder ---------- */
+
+.finder {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+/* Square that fills the free height (between bubble and buttons), never wider than 380 px. */
+.finder__frame {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 140px;
+  max-height: 380px;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 36px;
+  background: #000;
+  box-shadow: 0 20px 50px rgb(0 0 0 / 0.4);
+}
+
+.finder--face .finder__frame {
+  border-radius: 50%;
+}
+
+.finder__frame video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.finder__overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.finder__corners {
+  fill: none;
+  stroke: var(--brass-hi);
+  stroke-width: 3;
+  stroke-linecap: round;
+  transition: stroke 300ms ease;
+}
+
+.finder__track {
+  fill: none;
+  stroke: rgb(255 255 255 / 0.18);
+  stroke-width: 3;
+}
+
+.finder__ring {
+  fill: none;
+  stroke: var(--brass-hi);
+  stroke-width: 4;
+  stroke-linecap: round;
+  transition: stroke 300ms ease;
+}
+
+.finder--passed .finder__corners,
+.finder--passed .finder__ring {
+  stroke: var(--ok);
+}
+
+.finder__scanline {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--brass-hi);
+  box-shadow: 0 0 18px 4px rgb(242 213 138 / 0.6);
+  animation: scan 2.2s ease-in-out infinite alternate;
+}
+
+@keyframes scan {
+  from {
+    top: 12%;
+  }
+  to {
+    top: 86%;
+  }
+}
+
+.finder__flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+}
+
+.finder__check {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(18 26 38 / 0.35);
+}
+
+.finder__check svg {
+  width: 40%;
+  height: 40%;
+  padding: 10%;
+  border-radius: 50%;
+  background: var(--ok);
+  fill: none;
+  stroke: var(--night);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.finder__hint {
+  min-height: 1.6em;
+  padding: 6px 18px;
+  border-radius: 999px;
+  background: var(--panel);
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+/* ---------- question card ---------- */
+
+.qcard {
+  display: grid;
+  gap: 14px;
+  padding: 22px 26px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(160deg, var(--panel-2), var(--panel));
+  transition: border-color 250ms ease;
+}
+
+.qcard--ok {
+  border-color: var(--ok);
+}
+
+.qcard--retry {
+  border-color: var(--err);
+}
+
+.qcard__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--brass-hi);
+}
+
+.qcard__dots {
+  display: flex;
+  gap: 6px;
+}
+
+.qcard__dots span {
+  width: 26px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  transition: background-color 300ms ease;
+}
+
+.qcard__dots .on {
+  background: var(--ok);
+}
+
+.qcard__dots .now {
+  background: var(--brass);
+}
+
+.qcard__text {
+  margin: 0;
+  font-size: clamp(1.3rem, 2.2vw, 1.85rem);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.qcard__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  font-size: 0.9rem;
+  color: var(--mist);
+}
+
+.qcard__state svg {
+  width: 32px;
+  height: 32px;
+  padding: 5px;
+  border-radius: 50%;
+  background: var(--ok);
+  fill: none;
+  stroke: var(--night);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.spinner {
+  display: block;
+  width: 26px;
+  height: 26px;
+  border: 3px solid var(--line);
+  border-top-color: var(--brass-hi);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- suggestion chips (questions) ---------- */
+
+.suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.suggest__chip {
+  min-height: 48px;
+  padding: 0 20px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.suggest__chip:hover:not(:disabled) {
+  border-color: var(--brass);
+}
+
+/* ---------- celebration ---------- */
+
+.celebrate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.celebrate__badge {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+}
+
+.celebrate__circle {
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #a5e0bc, var(--ok));
+  box-shadow: 0 0 0 10px rgb(124 199 155 / 0.15), 0 16px 40px rgb(124 199 155 / 0.3);
+}
+
+.celebrate__circle svg {
+  width: 46px;
+  height: 46px;
+  fill: none;
+  stroke: var(--night);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.spark {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.spark--0 {
+  background: var(--brass-hi);
+}
+
+.spark--1 {
+  background: var(--ok);
+}
+
+.spark--2 {
+  background: var(--sky);
+}
+
+.celebrate__title {
+  margin: 0;
+  font-size: clamp(1.6rem, 2.6vw, 2.2rem);
+  letter-spacing: -0.02em;
+}
+
+.celebrate__list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+.celebrate__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 1.05rem;
+}
+
+.celebrate__mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ok);
+  color: var(--night);
+  font-weight: 800;
+}
+
+.celebrate__item--off .celebrate__mark {
+  background: var(--line);
+  color: var(--mist);
+}
+
+.celebrate__item--later .celebrate__mark {
+  background: var(--sky);
+}
+
+.celebrate__item--off,
+.celebrate__item--later {
+  color: var(--mist);
+}
+
+.celebrate__note {
+  margin: 0;
+  color: var(--mist);
+}
+
+/* ---------- agents drawer ---------- */
+
+.agents {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(440px, 92vw);
+  padding: 20px;
+  background: rgb(27 37 51 / 0.97);
+  border-left: 1px solid var(--line);
+  box-shadow: -20px 0 50px rgb(0 0 0 / 0.4);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.agents__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.agents__head h2 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+
+.agents__close {
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: var(--panel-2);
+  font-size: 1.5rem;
+  cursor: pointer;
+}
+
+.agents__list {
+  flex: 1;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agents__list li {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--night);
+}
+
+.agents__what {
+  font-size: 0.9rem;
+  color: var(--mist);
+}
+
+.agents__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip-agent {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgb(124 199 155 / 0.15);
+  border: 1px solid rgb(124 199 155 / 0.4);
+  font-size: 0.85rem;
+}
+
+.chip-agent b {
+  font-weight: 700;
+}
+
+.chip-agent i {
+  font-style: normal;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip-agent--flag {
+  background: rgb(229 139 107 / 0.15);
+  border-color: rgb(229 139 107 / 0.5);
+}
+
+.chip-agent--fallback {
+  border-style: dashed;
+}
+
+@media (max-width: 760px) {
+  .choices {
+    grid-template-columns: 1fr;
+  }
+
+  .choice {
+    min-height: 0;
+    padding: 18px;
+  }
+
+  .finder__frame {
+    width: min(34vh, 300px);
+  }
+}

@@ -71,6 +71,18 @@ class FaceEngine:
     def info(self) -> dict:
         return {"detector": self.detector_name, "recognizer": self.recognizer_name, "opencv": cv2.__version__}
 
+    def presence(self, img: np.ndarray) -> Presence:
+        """YuNet only, for the robot's idle screen: ~10 ms per frame, nothing kept."""
+        started = time.perf_counter()
+        h, w = img.shape[:2]
+        with self._lock:
+            self._detector.setInputSize((w, h))
+            _, faces = self._detector.detect(img)
+        if faces is None or len(faces) == 0:
+            return Presence(faces=0, ms=_ms(started))
+        x, _, fw, _ = max(faces, key=lambda f: f[2] * f[3])[:4]
+        return Presence(faces=int(len(faces)), ms=_ms(started), size=round(float(fw / w), 3), x=round(float((x + fw / 2) / w), 3))
+
     def scan(self, img: np.ndarray) -> FaceScan:
         started = time.perf_counter()
         h, w = img.shape[:2]
@@ -91,6 +103,16 @@ class FaceEngine:
             feature=feature,
             landmarks=face[4:14].reshape(5, 2).astype(np.float32),
         )
+
+
+@dataclass
+class Presence:
+    """Is someone standing close to the robot? Detection only: no face template is made."""
+
+    faces: int
+    ms: int
+    size: float = 0.0  # width of the largest face as a share of the frame width (bigger = closer)
+    x: float = 0.5  # horizontal centre of that face, 0 = left edge of the image, 1 = right edge
 
 
 def _ms(started: float) -> int:

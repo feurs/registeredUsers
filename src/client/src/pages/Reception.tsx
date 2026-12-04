@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type SubmitEvent } from 'react'
 import PageHeader from '../components/PageHeader'
 import RoomField from '../components/RoomField'
-import { api, type Guest } from '../lib/api'
+import { api, type Consent, type Guest } from '../lib/api'
 import './Station.css'
 import './Reception.css'
 
@@ -10,6 +10,8 @@ const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-
 /** Simulated reception desk: issues signed room cards (QR) and checks guests out. */
 export default function Reception() {
   const [room, setRoom] = useState('')
+  // Opt-in: the receptionist ticks a box only after asking the guest.
+  const [consent, setConsent] = useState<Consent>({ face: false, voice: false })
   const [guests, setGuests] = useState<Guest[]>([])
   const [shown, setShown] = useState<string | null>(null) // user_id of the card on display
   const [busy, setBusy] = useState(false)
@@ -35,9 +37,10 @@ export default function Reception() {
     setBusy(true)
     setError(null)
     try {
-      const guest = await api.issueCard(room)
+      const guest = await api.issueCard(room, consent)
       setShown(guest.user_id)
       setRoom('')
+      setConsent({ face: false, voice: false })
       await refresh()
     } catch (err) {
       setError((err as Error).message)
@@ -62,6 +65,26 @@ export default function Reception() {
           <form className="station__form" onSubmit={issue}>
             <p className="station__lead">Check a guest in and hand them their room card.</p>
             <RoomField value={room} onChange={setRoom} disabled={busy} />
+            <fieldset className="consent" disabled={busy}>
+              <legend>The guest agrees that the night robot may store:</legend>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={consent.face}
+                  onChange={(e) => setConsent((c) => ({ ...c, face: e.target.checked }))}
+                />
+                a face template (numbers, no photo)
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={consent.voice}
+                  onChange={(e) => setConsent((c) => ({ ...c, voice: e.target.checked }))}
+                />
+                a voice template (numbers, no recording)
+              </label>
+              <p className="meta">Deleted at checkout. Without consent the guest can still get help from night staff.</p>
+            </fieldset>
             <div className="station__actions">
               <button type="submit" className="btn btn--primary btn--large" disabled={!room || busy}>
                 {busy ? 'Issuing…' : 'Issue room card'}
@@ -92,7 +115,7 @@ export default function Reception() {
                   <span>
                     <b>Room {g.room}</b>{' '}
                     <span className="meta">
-                      {g.user_id}, since {timeOf(g.issued_at)}. {g.enrolled ? 'Face saved.' : 'Not at the robot yet.'}
+                      {g.user_id}, since {timeOf(g.issued_at)}. {consentText(g.consent)} {robotText(g)}
                     </span>
                   </span>
                   <span className="station__actions">
@@ -115,6 +138,16 @@ export default function Reception() {
       </main>
     </>
   )
+}
+
+function robotText(g: Guest) {
+  const done = [g.enrolled && 'face saved', g.answers > 0 && `${g.answers} answers saved`].filter(Boolean)
+  return done.length ? `Robot: ${done.join(', ')}.` : 'Not at the robot yet.'
+}
+
+function consentText(c: Consent) {
+  const yes = [c.face && 'face', c.voice && 'voice'].filter(Boolean)
+  return yes.length ? `Consent: ${yes.join(' + ')}.` : 'No biometric consent.'
 }
 
 /** The card a guest receives. Show it on a phone or screen to the robot's camera. */

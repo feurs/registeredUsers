@@ -62,7 +62,9 @@ export default function Verify() {
           try {
             const r = await api.scanCard(image)
             if (cancelled) return
-            if (r.found && r.valid) {
+            if (r.found && r.valid && r.next === 'no_face') {
+              setCardNotice('No consent for face registration on this card. Please see reception.')
+            } else if (r.found && r.valid) {
               setCardNotice(null)
               setFrames([])
               const then: Phase =
@@ -72,7 +74,7 @@ export default function Verify() {
               setPhase({ kind: 'cardOk', room: r.room, then })
               return
             }
-            if (r.found) setCardNotice(r.reason)
+            if (r.found && !r.valid) setCardNotice(r.reason)
           } catch (e) {
             setCardNotice((e as Error).message)
           }

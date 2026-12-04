@@ -1,7 +1,8 @@
 """In-memory guests and robot sessions.
 
-Nothing is written to disk and no photos are kept. A guest is a card (user id + room)
-and, after their first visit to the robot, a 128-number face template. Everything is
+Nothing is written to disk and no photos are kept. A guest is a card (user id + room),
+the consent given at reception, and, after their first visit to the robot, a 128-number
+face template (only with face consent). Everything is
 gone when the server stops; checkout deletes the guest and voids the card.
 """
 
@@ -25,8 +26,17 @@ def _now() -> str:
 @dataclass
 class Guest:
     card: Card
+    # Asked by the receptionist at check-in. Biometrics are a special category of personal
+    # data (Swiss FADP / GDPR), so the robot enrols only what the guest agreed to.
+    consent_face: bool = False
+    consent_voice: bool = False
     feature: np.ndarray | None = None
     enrolled_at: str | None = None
+    # Answers to the robot's check-in questions (see checkin.py): the secret word only as a
+    # salted hash, the open answer as normalised text for loose matching at night.
+    secret_hash: bytes | None = None
+    secret_salt: bytes | None = None
+    answers: dict[str, str] = field(default_factory=dict)
 
     @property
     def enrolled(self) -> bool:
@@ -40,9 +50,9 @@ class GuestStore:
         self._guests: dict[str, Guest] = {}
         self._lock = Lock()
 
-    def add(self, card: Card) -> Guest:
+    def add(self, card: Card, consent_face: bool = False, consent_voice: bool = False) -> Guest:
         with self._lock:
-            guest = self._guests[card.user_id] = Guest(card)
+            guest = self._guests[card.user_id] = Guest(card, consent_face, consent_voice)
         return guest
 
     def get(self, user_id: str) -> Guest | None:
@@ -60,6 +70,20 @@ class GuestStore:
                 guest.feature, guest.enrolled_at = feature, _now()
             return guest
 
+    def save_answer(self, user_id: str, question_id: str, answer: str) -> Guest | None:
+        from . import checkin
+
+        with self._lock:
+            guest = self._guests.get(user_id)
+            if not guest:
+                return None
+            if question_id == "secret_word":
+                guest.secret_salt = checkin.new_salt()
+                guest.secret_hash = checkin.hash_secret(answer, guest.secret_salt)
+            else:
+                guest.answers[question_id] = checkin.normalise(answer)
+            return guest
+
     def remove(self, user_id: str) -> bool:
         with self._lock:
             return self._guests.pop(user_id, None) is not None
@@ -67,12 +91,17 @@ class GuestStore:
 
 @dataclass
 class EnrollSession:
-    """Issued after a valid scan of a card that has no face yet. Used once."""
+    """Issued after a valid scan of a card that is not registered yet. Covers the robot
+    check-in: face (once, `used`), then the two questions picked by code."""
 
     user_id: str
+    room: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created: float = field(default_factory=time.monotonic)
-    used: bool = False
+    used: bool = False  # face saved
+    questions: list[str] = field(default_factory=list)
+    answered: set[str] = field(default_factory=set)
+    ttl: int = 600  # typing two answers takes a while
 
 
 def pose_of(yaw: float | None, baseline: float | None = None) -> str:
@@ -220,7 +249,9 @@ class SessionStore:
     def add(self, session: Session) -> Session:
         with self._lock:
             now = time.monotonic()
-            self._sessions = {k: s for k, s in self._sessions.items() if now - s.created < self.TTL}
+            self._sessions = {
+                k: s for k, s in self._sessions.items() if now - s.created < getattr(s, "ttl", self.TTL)
+            }
             self._sessions[session.id] = session
         return session
 

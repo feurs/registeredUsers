@@ -47,5 +47,5 @@ export function useCamera({ autoStart = false } = {}) {
     return canvas.toDataURL('image/jpeg', 0.7)
   }, [])
 
-  return { videoRef, active: stream !== null, error, start, stop, grab }
+  return { videoRef, stream, active: stream !== null, error, start, stop, grab }
 }
