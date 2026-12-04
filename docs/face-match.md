@@ -61,6 +61,33 @@ Open http://localhost:5180, tap **Check in**, enter a room and check in, then ta
 
 Backend settings via environment or `.env.local`: `FACE_MODELS_DIR`, `YUNET_MODEL`, `SFACE_MODEL`, `LLM_BASE_URL`, `LLM_API_KEY`. API docs: http://127.0.0.1:5181/docs.
 
+### Two laptops over Tailscale
+
+The camera (iPhone via Continuity Camera) is on one Mac, the backend on another (the MacBook Air). Both machines join the same tailnet.
+
+```bash
+# Backend machine (MacBook Air): models/ and .env.local with LLM_* as above, then
+sh src/scripts/serve-tailscale.sh          # prints http://100.x.y.z:5181
+
+# Camera machine: in the repo-root .env.local
+#   API_TARGET=http://100.x.y.z:5181
+cd src/client && npm run dev               # logs "[vite] /api -> http://100.x.y.z:5181"
+```
+
+The browser still opens http://localhost:5180 on the camera machine, so camera access needs no HTTPS. The backend listens on the Tailscale address only, not on the venue Wi-Fi. Frames travel between the two laptops inside Tailscale's WireGuard tunnel; this split is for development only, a deployment runs both parts on one on-premises machine.
+
+### Panel on the iPhone itself (front camera)
+
+Continuity Camera only gives the Mac the iPhone's rear camera. To use the front camera, the iPhone becomes the robot screen: it joins the tailnet and opens the panel over HTTPS (needed for camera access in Safari).
+
+```bash
+# Camera Mac, with the client running (npm run dev). Once per tailnet: enable Serve when asked.
+tailscale serve --bg --https=443 http://127.0.0.1:5180
+# iPhone (Tailscale app, same account): open https://<mac-name>.<tailnet>.ts.net
+```
+
+On a phone the client asks for the front ("user") camera; on a laptop it prefers a connected iPhone (Continuity Camera). `tailscale serve reset` stops publishing.
+
 ## Results so far
 
 Tested on the sample photos shipped with face-api (group photos, 3 faces each):
