@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Camera to Apertus</title>
+    <style>
+      :root {
+        --bg: #18202c;
+        --surface: #222c3b;
+        --surface-2: #2c3849;
+        --line: #4a5870;
+        --brass: #d4a84b;
+        --local: #7cc79b;
+        --text: #e9edf2;
+        --mist: #a3aebd;
+        --err: #e58b6b;
+        font-family: 'Avenir Next', Avenir, 'Segoe UI', 'Helvetica Neue', sans-serif;
+        color: var(--text);
+        background: var(--bg);
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; padding: 24px 16px; }
+      main { max-width: 1240px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 24px; }
+      @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+      h1 { font-size: 1.4rem; margin: 0 0 4px; }
+      .sub { color: var(--mist); margin: 0 0 4px; }
+      .status { margin: 0 0 16px; font-size: .9rem; color: var(--mist); }
+      .status b { color: var(--local); font-weight: 600; }
+      .status .err { color: var(--err); }
+      .frame { position: relative; background: #000; border-radius: 16px; overflow: hidden; aspect-ratio: 4 / 3; }
+      video { width: 100%; height: 100%; object-fit: cover; display: block; transform: scaleX(-1); }
+      .badge { position: absolute; top: 12px; left: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(0,0,0,.6); font-size: .85rem; }
+      .badge.live { background: var(--brass); color: #1a1f29; font-weight: 600; }
+      .controls { display: grid; gap: 12px; margin-top: 16px; }
+      .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+      label { display: grid; gap: 4px; color: var(--mist); font-size: .9rem; }
+      select, textarea { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+      textarea { width: 100%; resize: vertical; min-height: 64px; }
+      textarea:disabled, select:disabled { opacity: .5; }
+      .check { display: flex; align-items: center; gap: 8px; min-height: 32px; color: var(--text); font-size: .95rem; }
+      .check input { width: 18px; height: 18px; accent-color: var(--brass); }
+      button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 20px; border-radius: 999px; border: 2px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
+      button.primary { background: var(--brass); border-color: var(--brass); color: #1a1f29; }
+      button:disabled { opacity: .45; cursor: not-allowed; }
+      :focus-visible { outline: 3px solid #f2d58a; outline-offset: 2px; }
+      .log { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; align-content: start; max-height: calc(100vh - 48px); overflow-y: auto; }
+      .log li { display: grid; grid-template-columns: 96px 1fr; gap: 12px; background: var(--surface); border-radius: 12px; padding: 10px; }
+      .log img { width: 96px; border-radius: 8px; transform: scaleX(-1); }
+      .log p { margin: 0; line-height: 1.4; }
+      .meta { color: var(--mist); font-size: .8rem; margin-top: 4px !important; }
+      .err { color: var(--err); }
+      .empty { color: var(--mist); display: block !important; }
+      .cmp { margin-top: 8px !important; padding: 6px 10px; border-radius: 8px; background: var(--surface-2); font-size: .9rem; border-left: 3px solid var(--brass); }
+      .cmp--sface { border-left-color: #8fb3e0; }
+      .cmp b { font-weight: 600; }
+      .cmp .verdict-same { color: var(--local); }
+      .cmp .verdict-diff { color: var(--err); }
+      .cmp small { display: block; color: var(--mist); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section>
+        <h1>Camera to Apertus</h1>
+        <p class="sub">Frames go to the Apertus gateway only when "Send frames to Apertus" is on. Face matching (OpenCV YuNet + SFace) runs on this machine.</p>
+        <p class="status" id="sfaceStatus">OpenCV SFace: checking…</p>
+        <div class="frame">
+          <video id="video" autoplay playsinline muted></video>
+          <span id="badge" class="badge">Camera off</span>
+        </div>
+        <div class="controls">
+          <label>Prompt
+            <textarea id="prompt">Describe what you see in one or two sentences.</textarea>
+          </label>
+          <div class="row">
+            <label class="check"><input type="checkbox" id="sendApertus" checked /> Send frames to Apertus</label>
+            <label class="check"><input type="checkbox" id="compare" checked /> Compare with previous frame</label>
+          </div>
+          <div class="row">
+            <label>Model
+              <select id="model">
+                <option value="apertus-v1-5-8b">Apertus v1.5 8B (fast)</option>
+                <option value="apertus-v1-5-70b">Apertus v1.5 70B (slow)</option>
+              </select>
+            </label>
+            <label>Live interval
+              <select id="interval">
+                <option value="0">As fast as possible</option>
+                <option value="2000" selected>Every 2 s</option>
+                <option value="5000">Every 5 s</option>
+              </select>
+            </label>
+            <button id="cam">Start camera</button>
+            <button id="once" class="primary" disabled>Capture frame</button>
+            <button id="live" disabled aria-pressed="false">Start live</button>
+          </div>
+        </div>
+      </section>
+      <section>
+        <ol id="log" class="log"><li class="empty">Start the camera, then capture a frame.</li></ol>
+      </section>
+    </main>
+
+    <script type="module">
+      const $ = (id) => document.getElementById(id)
+      const video = $('video'), log = $('log'), badge = $('badge')
+      const SFACE_THRESHOLD = 0.363 // OpenCV's recommended cosine cut-off for SFace
+      let stream = null, live = false, busy = false
+      let previous = null // { image, sface } of the last captured frame
+      let sfaceReady = false
+
+      // ---------- OpenCV YuNet + SFace (local Python service) ----------
+      async function checkSface() {
+        try {
+          const res = await fetch('/api/face/health')
+          const h = await res.json()
+          if (!res.ok) throw new Error(h.error)
+          sfaceReady = true
+          $('sfaceStatus').innerHTML = `OpenCV SFace: <b>ready</b> (${h.recognizer}, OpenCV ${h.opencv})`
+        } catch (e) {
+          sfaceReady = false
+          $('sfaceStatus').innerHTML = `OpenCV SFace: <span class="err">${e.message}</span>`
+        }
+      }
+      checkSface()
+
+      const cosine = (a, b) => {
+        let dot = 0, na = 0, nb = 0
+        for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
+        return dot / Math.sqrt(na * nb)
+      }
+
+      // ---------- camera ----------
+      $('cam').onclick = async () => {
+        if (stream) return stopCamera()
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false })
+          video.srcObject = stream
+          $('cam').textContent = 'Stop camera'
+          $('once').disabled = $('live').disabled = false
+          setBadge()
+        } catch (e) {
+          addEntry({ error: `Camera not available: ${e.message}` })
+        }
+      }
+
+      function stopCamera() {
+        setLive(false)
+        stream.getTracks().forEach((t) => t.stop())
+        stream = null
+        video.srcObject = null
+        $('cam').textContent = 'Start camera'
+        $('once').disabled = $('live').disabled = true
+        setBadge()
+      }
+
+      const sending = () => $('sendApertus').checked
+      function setBadge() {
+        badge.textContent = !stream ? 'Camera off' : live ? (sending() ? 'Live: sending frames to Apertus' : 'Live: local only') : 'Camera on, nothing sent'
+        badge.classList.toggle('live', live)
+      }
+      $('sendApertus').onchange = () => {
+        $('prompt').disabled = $('model').disabled = !sending()
+        setBadge()
+      }
+
+      function setLive(on) {
+        live = on
+        $('live').textContent = on ? 'Stop live' : 'Start live'
+        $('live').setAttribute('aria-pressed', on)
+        $('once').disabled = on || !stream
+        setBadge()
+        if (on) loop()
+      }
+      $('live').onclick = () => setLive(!live)
+      $('once').onclick = () => capture()
+
+      // Downscale to 512 px wide: enough for the models, small to send.
+      function grab() {
+        const w = 512, h = Math.round((video.videoHeight / video.videoWidth) * w)
+        const c = document.createElement('canvas')
+        c.width = w; c.height = h
+        c.getContext('2d').drawImage(video, 0, 0, w, h)
+        return c.toDataURL('image/jpeg', 0.7)
+      }
+
+      async function post(url, body) {
+        const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error)
+        return data
+      }
+
+      async function capture() {
+        if (busy || !stream || !video.videoWidth) return
+        busy = true
+        $('once').disabled = true
+        const image = grab()
+        const model = $('model').value
+        const compare = $('compare').checked ? previous : null
+        const send = sending()
+        try {
+          if (!sfaceReady) await checkSface()
+          const [desc, sface] = await Promise.all([
+            send ? post('/api/describe', { image, prompt: $('prompt').value, model }).catch((e) => ({ error: e.message })) : null,
+            sfaceReady ? post('/api/face/embed', { image }).catch((e) => ({ error: e.message })) : null,
+          ])
+          addEntry({ image, desc, sface, previousSface: compare ? compare.sface : undefined })
+          previous = { image, sface: sface?.feature ?? null }
+        } finally {
+          busy = false
+          $('once').disabled = live || !stream
+        }
+      }
+
+      async function loop() {
+        while (live) {
+          const started = Date.now()
+          await capture()
+          const wait = Number($('interval').value) - (Date.now() - started)
+          if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+        }
+      }
+
+      // ---------- rendering ----------
+      const el = (tag, cls, text) => {
+        const e = document.createElement(tag)
+        if (cls) e.className = cls
+        if (text != null) e.textContent = text
+        return e
+      }
+
+      function cmpBox(kind, title, verdict, detail) {
+        const box = el('p', `cmp cmp--${kind}`)
+        const b = el('b', null, `${title}: `)
+        const v = el('span', verdict.cls ?? null, verdict.text)
+        b.append(v)
+        box.append(b, el('small', null, detail))
+        return box
+      }
+
+      function sfaceBox(s, previousSface) {
+        const title = 'OpenCV SFace'
+        if (s.error) return cmpBox('sface', title, { text: 'error', cls: 'err' }, s.error)
+        if (!s.face) return cmpBox('sface', title, { text: 'no face found in this frame' }, `${s.ms} ms, local service`)
+        const extra = s.faces > 1 ? ` ${s.faces} faces in frame, using the largest.` : ''
+        if (previousSface === undefined) return cmpBox('sface', title, { text: 'face found' }, `Detection confidence ${Math.round(s.score * 100)}%.${extra} ${s.ms} ms`)
+        if (previousSface === null) return cmpBox('sface', title, { text: 'face found, nothing to compare' }, `No face in the previous frame.${extra} ${s.ms} ms`)
+        const c = cosine(previousSface, s.feature)
+        const same = c >= SFACE_THRESHOLD
+        return cmpBox(
+          'sface',
+          title,
+          { text: `${same ? 'Same person' : 'Different person'}, cosine ${c.toFixed(3)}`, cls: same ? 'verdict-same' : 'verdict-diff' },
+          `Same person at ${SFACE_THRESHOLD} or above (OpenCV's recommended threshold).${extra} ${s.ms} ms, nothing leaves this machine.`,
+        )
+      }
+
+      function addEntry({ image, desc, sface, previousSface, error }) {
+        log.querySelector('.empty')?.remove()
+        const li = el('li')
+        if (image) { const img = new Image(); img.src = image; img.alt = 'Captured frame'; li.append(img) }
+        else li.style.gridTemplateColumns = '1fr'
+        const div = el('div')
+        if (error) div.append(el('p', 'err', error))
+        else if (!desc) div.append(el('p', 'meta', 'Not sent to Apertus.'))
+        else if (desc.error) div.append(el('p', 'err', desc.error))
+        else div.append(el('p', null, desc.text), el('p', 'meta', `${desc.model}, ${desc.ms} ms`))
+        if (sface) div.append(sfaceBox(sface, previousSface))
+        div.append(el('p', 'meta', new Date().toLocaleTimeString()))
+        li.append(div)
+        log.prepend(li)
+        while (log.children.length > 30) log.lastChild.remove()
+      }
+    </script>
+  </body>
+</html>
