@@ -44,7 +44,11 @@
   color: var(--mist);
 }
 
-/* Right half: two large touch targets. */
+.home__note a {
+  color: inherit;
+}
+
+/* Right half: large touch target. */
 .home__actions {
   display: flex;
   flex-direction: column;

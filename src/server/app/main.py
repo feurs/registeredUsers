@@ -5,16 +5,22 @@
     uv run uvicorn app.main:app --port 5181 --reload
 
 The React client (src/client) proxies /api/* here in development.
+
+Flow: reception issues a signed room card (QR) -> the guest shows it to the robot's camera
+-> first visit: the robot saves their face template; later visits: a 5 s face check
+against that template -> room unlocked.
 """
 
+import base64
 import re
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from . import apertus, config
+from . import apertus, cards, config
 from .face import SFACE_THRESHOLD, FaceEngine, FaceScan, cosine, decode_data_url
-from .guests import GuestStore, SessionStore
+from .guests import EnrollSession, Guest, GuestStore, SessionStore, VerifySession
 
 # Base64 inflates by 4/3; the data URL prefix is small.
 MAX_DATA_URL = config.MAX_IMAGE_BYTES * 4 // 3 + 100
@@ -47,10 +53,6 @@ class RoomIn(BaseModel):
         return v.upper()
 
 
-class CheckInIn(ImageIn, RoomIn):
-    pass
-
-
 class DescribeIn(ImageIn):
     prompt: str | None = Field(default=None, max_length=2000)
     model: str = config.APERTUS_MODELS[0]
@@ -59,11 +61,34 @@ class DescribeIn(ImageIn):
 # Plain `def` endpoints run in FastAPI's thread pool, so OpenCV and the gateway call don't block the server.
 
 
-def scan(image: str) -> FaceScan:
+def image(data_url: str):
     try:
-        return face.scan(decode_data_url(image))
+        return decode_data_url(data_url)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+def scan(data_url: str) -> FaceScan:
+    return face.scan(image(data_url))
+
+
+def iso(ts: int) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+
+
+def guest_json(g: Guest, with_qr: bool = False) -> dict:
+    data = {
+        "user_id": g.card.user_id,
+        "room": g.card.room,
+        "issued_at": iso(g.card.issued_at),
+        "enrolled": g.enrolled,
+        "enrolled_at": g.enrolled_at,
+    }
+    if with_qr:
+        text = cards.encode(g.card)
+        data["card"] = text
+        data["qr"] = "data:image/png;base64," + base64.b64encode(cards.qr_png(text)).decode()
+    return data
 
 
 @app.get("/api/health")
@@ -71,53 +96,84 @@ def health():
     return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS}
 
 
-# ---------- check-in: store a face template for a room (memory only) ----------
+# ---------- reception: issue and void room cards ----------
 
 
-@app.post("/api/check-in")
-def check_in(body: CheckInIn):
+@app.post("/api/reception/guests")
+def issue_card(body: RoomIn):
+    return guest_json(guests.add(cards.new_card(body.room)), with_qr=True)
+
+
+@app.get("/api/reception/guests")
+def list_guests():
+    return [guest_json(g, with_qr=True) for g in guests.all()]
+
+
+@app.delete("/api/reception/guests/{user_id}")
+def check_out(user_id: str):
+    if not guests.remove(user_id):
+        raise HTTPException(404, "No such guest")
+    return {"user_id": user_id, "checked_out": True}
+
+
+# ---------- robot step 1: scan the room card ----------
+
+
+@app.post("/api/card/scan")
+def scan_card(body: ImageIn):
+    """Looks for a QR code. No QR: found=false, keep scanning. Valid card: opens an
+    enroll session (first visit) or a verify session (face already saved)."""
+    text = cards.read_qr(image(body.image))
+    if not text:
+        return {"found": False}
+    try:
+        card = cards.decode(text)
+    except cards.CardError as e:
+        return {"found": True, "valid": False, "reason": str(e)}
+    guest = guests.get(card.user_id)
+    if not guest or guest.card != card:
+        return {"found": True, "valid": False, "reason": "This card is no longer valid. Please see reception."}
+
+    if guest.enrolled:
+        session = sessions.add(VerifySession(card.user_id, card.room))
+        return {"found": True, "valid": True, "room": card.room, "next": "verify", "session": session.id, "status": session.status()}
+    session = sessions.add(EnrollSession(card.user_id))
+    return {"found": True, "valid": True, "room": card.room, "next": "enroll", "session": session.id}
+
+
+# ---------- robot step 2a, first visit: save the face ----------
+
+
+@app.post("/api/enroll/{session_id}")
+def enroll(session_id: str, body: ImageIn):
+    session = sessions.get(session_id)
+    if not isinstance(session, EnrollSession) or session.used:
+        raise HTTPException(404, "This step has expired. Scan your card again.")
     s = scan(body.image)
     if not s.found:
         raise HTTPException(400, "No face found. Look straight at the camera and try again.")
     if s.faces > 1:
-        raise HTTPException(400, f"{s.faces} faces in view. Only the guest checking in should be in the picture.")
-    guest = guests.check_in(body.room, s.feature)
-    return {"room": guest.room, "checked_in_at": guest.checked_in_at, "detection_score": s.score}
+        raise HTTPException(400, f"{s.faces} faces in view. Only the card holder should be in the picture.")
+    guest = guests.enroll(session.user_id, s.feature)
+    if not guest:
+        raise HTTPException(410, "This card was checked out. Please see reception.")
+    session.used = True
+    return {"room": guest.card.room, "enrolled_at": guest.enrolled_at}
 
 
-@app.get("/api/guests")
-def list_guests():
-    return [{"room": g.room, "checked_in_at": g.checked_in_at} for g in guests.all()]
-
-
-@app.delete("/api/guests/{room}")
-def check_out(room: str):
-    if not guests.check_out(room.upper()):
-        raise HTTPException(404, f"No guest in room {room}")
-    return {"room": room.upper(), "checked_out": True}
-
-
-# ---------- verify: compare live frames with the room's template ----------
-
-
-@app.post("/api/verify")
-def start_verify(body: RoomIn):
-    if not guests.get(body.room):
-        raise HTTPException(404, f"No guest is checked in to room {body.room}.")
-    session = sessions.start(body.room)
-    return {"session": session.id, "room": session.room, "status": session.status()}
+# ---------- robot step 2b, later visits: 5 s face check ----------
 
 
 @app.post("/api/verify/{session_id}/frame")
 def verify_frame(session_id: str, body: ImageIn):
     session = sessions.get(session_id)
-    if not session:
-        raise HTTPException(404, "Verification session not found or expired. Start again.")
+    if not isinstance(session, VerifySession):
+        raise HTTPException(404, "This check has expired. Scan your card again.")
     if session.finished:
         return {"frame": None, "status": session.status()}
-    guest = guests.get(session.room)
-    if not guest:
-        raise HTTPException(410, f"Room {session.room} was checked out.")
+    guest = guests.get(session.user_id)
+    if not guest or not guest.enrolled:
+        raise HTTPException(410, "This card was checked out. Please see reception.")
 
     s = scan(body.image)
     similarity = round(cosine(guest.feature, s.feature), 3) if s.found else None

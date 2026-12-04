@@ -109,6 +109,7 @@
 
 .guests li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -128,4 +129,52 @@
   .station {
     grid-template-columns: 1fr;
   }
+}
+
+/* Card -> face progress */
+.steps {
+  display: flex;
+  gap: 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--mist);
+}
+
+.steps__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.steps__n {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.steps__item--current {
+  color: var(--text);
+}
+
+.steps__item--current .steps__n {
+  border-color: var(--brass);
+  color: var(--brass);
+}
+
+.steps__item--done .steps__n {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: var(--night);
+}
+
+.steps__item--failed .steps__n {
+  border-color: var(--err);
+  background: var(--err);
+  color: var(--night);
 }

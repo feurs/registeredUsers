@@ -11,6 +11,8 @@ type Props = {
   /** idle: dashed guide. scanning: the oval draws itself over `seconds`. passed / failed: result. */
   state?: ScanState
   seconds?: number
+  /** face: oval guide. card: square frame with a moving scan line, for the room card's QR code. */
+  guide?: 'face' | 'card'
 }
 
 // The SVG shares the camera's 4:3 box, so 400 × 300 units map 1:1 without distortion.
@@ -19,15 +21,77 @@ const CY = 141
 const RX = 76
 const RY = 93
 
+// Card frame: a square in the middle, drawn as four corner brackets.
+const SQ = 170
+const SX = 200 - SQ / 2
+const SY = 150 - SQ / 2
+const ARM = 34
+const CORNERS = [
+  `M${SX} ${SY + ARM} V${SY} H${SX + ARM}`,
+  `M${SX + SQ - ARM} ${SY} H${SX + SQ} V${SY + ARM}`,
+  `M${SX + SQ} ${SY + SQ - ARM} V${SY + SQ} H${SX + SQ - ARM}`,
+  `M${SX + ARM} ${SY + SQ} H${SX} V${SY + SQ - ARM}`,
+].join(' ')
+
 /** Mirrored camera preview with an oval face guide that doubles as the scan progress. */
-export default function CameraView({ videoRef, active, error, state = 'idle', seconds = 5 }: Props) {
+export default function CameraView({ videoRef, active, error, state = 'idle', seconds = 5, guide = 'face' }: Props) {
   const maskId = `oval-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   const focused = state !== 'idle'
 
   return (
     <div className={`camera camera--${state}`}>
       <video ref={videoRef} autoPlay playsInline muted />
-      {active ? (
+      {active && guide === 'card' ? (
+        <svg className="camera__overlay" viewBox="0 0 400 300" aria-hidden="true">
+          {/* On a valid card the brackets snap inward once and turn green. */}
+          <motion.path
+            className="camera__corners"
+            d={CORNERS}
+            animate={state === 'passed' ? { scale: [1, 0.9, 1] } : { scale: 1 }}
+            transition={{ duration: 0.45, ease: 'easeOut' }}
+            style={{ originX: '200px', originY: '150px' }}
+          />
+          {state === 'passed' ? (
+            <>
+              <motion.rect
+                className="camera__flash"
+                x={SX}
+                y={SY}
+                width={SQ}
+                height={SQ}
+                rx="10"
+                initial={{ opacity: 0.55 }}
+                animate={{ opacity: 0 }}
+                transition={{ duration: 0.6, ease: 'easeOut' }}
+              />
+              <motion.g
+                initial={{ scale: 0, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 18, delay: 0.1 }}
+                style={{ originX: '200px', originY: '150px' }}
+              >
+                <circle className="camera__badge" cx="200" cy="150" r="28" />
+                <motion.path
+                  className="camera__mark camera__mark--large"
+                  d="M187 151 l9 9 l18 -19"
+                  initial={{ pathLength: 0 }}
+                  animate={{ pathLength: 1 }}
+                  transition={{ duration: 0.3, delay: 0.25 }}
+                />
+              </motion.g>
+            </>
+          ) : (
+            <motion.line
+              className="camera__scanline"
+              x1={SX + 10}
+              x2={SX + SQ - 10}
+              initial={{ y1: SY + 12, y2: SY + 12 }}
+              animate={{ y1: [SY + 12, SY + SQ - 12, SY + 12], y2: [SY + 12, SY + SQ - 12, SY + 12] }}
+              transition={{ duration: 2.4, ease: 'easeInOut', repeat: Infinity }}
+            />
+          )}
+        </svg>
+      ) : active ? (
         <svg className="camera__overlay" viewBox="0 0 400 300" aria-hidden="true">
           <defs>
             <mask id={maskId}>

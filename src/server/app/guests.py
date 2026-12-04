@@ -1,8 +1,8 @@
-"""In-memory guest templates and live verification sessions.
+"""In-memory guests and robot sessions.
 
-Nothing is written to disk and no photos are kept: a guest is a room number plus a
-128-number face template. Everything is gone when the server stops, and checkout
-deletes the template right away.
+Nothing is written to disk and no photos are kept. A guest is a card (user id + room)
+and, after their first visit to the robot, a 128-number face template. Everything is
+gone when the server stops; checkout deletes the guest and voids the card.
 """
 
 import time
@@ -14,48 +14,77 @@ from threading import Lock
 import numpy as np
 
 from . import config
+from .cards import Card
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 @dataclass
 class Guest:
-    room: str
-    feature: np.ndarray
-    checked_in_at: str
+    card: Card
+    feature: np.ndarray | None = None
+    enrolled_at: str | None = None
+
+    @property
+    def enrolled(self) -> bool:
+        return self.feature is not None
 
 
 class GuestStore:
+    """Guests by user id. Only cards in this store are accepted, so checkout voids a card."""
+
     def __init__(self):
         self._guests: dict[str, Guest] = {}
         self._lock = Lock()
 
-    def check_in(self, room: str, feature: np.ndarray) -> Guest:
-        guest = Guest(room, feature, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    def add(self, card: Card) -> Guest:
         with self._lock:
-            self._guests[room] = guest  # checking in again replaces the template
+            guest = self._guests[card.user_id] = Guest(card)
         return guest
 
-    def get(self, room: str) -> Guest | None:
+    def get(self, user_id: str) -> Guest | None:
         with self._lock:
-            return self._guests.get(room)
+            return self._guests.get(user_id)
 
     def all(self) -> list[Guest]:
         with self._lock:
-            return sorted(self._guests.values(), key=lambda g: g.room)
+            return sorted(self._guests.values(), key=lambda g: (g.card.room, g.card.issued_at))
 
-    def check_out(self, room: str) -> bool:
+    def enroll(self, user_id: str, feature: np.ndarray) -> Guest | None:
         with self._lock:
-            return self._guests.pop(room, None) is not None
+            guest = self._guests.get(user_id)
+            if guest:
+                guest.feature, guest.enrolled_at = feature, _now()
+            return guest
+
+    def remove(self, user_id: str) -> bool:
+        with self._lock:
+            return self._guests.pop(user_id, None) is not None
+
+
+@dataclass
+class EnrollSession:
+    """Issued after a valid scan of a card that has no face yet. Used once."""
+
+    user_id: str
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    created: float = field(default_factory=time.monotonic)
+    used: bool = False
 
 
 @dataclass
 class VerifySession:
-    """Frames sent within `seconds` are compared with the room's template.
-    Accepted when at least `min_frames` arrived and `min_ratio` of them matched.
-    Frames without a face count as misses."""
+    """Issued after a valid scan of an enrolled card. The window starts with the first frame,
+    so the guest has time to lower the card. Accepted when at least `min_frames` arrived within
+    `seconds` and `min_ratio` of them matched. Frames without a face count as misses."""
 
+    user_id: str
     room: str
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    started: float = field(default_factory=time.monotonic)
+    created: float = field(default_factory=time.monotonic)
+    started: float | None = None
     seconds: float = config.VERIFY_SECONDS
     min_ratio: float = config.VERIFY_MIN_RATIO
     min_frames: int = config.VERIFY_MIN_FRAMES
@@ -69,6 +98,8 @@ class VerifySession:
 
     def record(self, match: bool) -> dict:
         with self._lock:
+            if self.started is None:
+                self.started = time.monotonic()
             if not self.finished:
                 self.results.append(match)
             return self._status()
@@ -80,7 +111,7 @@ class VerifySession:
     def _status(self) -> dict:
         if self.final:
             return self.final
-        elapsed = time.monotonic() - self.started
+        elapsed = 0.0 if self.started is None else time.monotonic() - self.started
         frames = len(self.results)
         matches = sum(self.results)
         status = {
@@ -105,21 +136,23 @@ class VerifySession:
         return status
 
 
+Session = EnrollSession | VerifySession
+
+
 class SessionStore:
-    TTL = 120  # seconds a finished or abandoned session is kept
+    TTL = 120  # seconds a session is kept after it was created
 
     def __init__(self):
-        self._sessions: dict[str, VerifySession] = {}
+        self._sessions: dict[str, Session] = {}
         self._lock = Lock()
 
-    def start(self, room: str) -> VerifySession:
-        session = VerifySession(room)
+    def add(self, session: Session) -> Session:
         with self._lock:
             now = time.monotonic()
-            self._sessions = {k: s for k, s in self._sessions.items() if now - s.started < self.TTL}
+            self._sessions = {k: s for k, s in self._sessions.items() if now - s.created < self.TTL}
             self._sessions[session.id] = session
         return session
 
-    def get(self, session_id: str) -> VerifySession | None:
+    def get(self, session_id: str) -> Session | None:
         with self._lock:
             return self._sessions.get(session_id)
