@@ -67,3 +67,11 @@ PRESENCE_MIN_FACE = float(os.environ.get("PRESENCE_MIN_FACE", 0.10))
 ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "apertus-v1-5-8b")
 # The guard agent can run on a different model (e.g. 70B) if 8B misses too many attacks.
 GUARD_MODEL = os.environ.get("GUARD_MODEL", ROBOT_MODEL)
+# Speech to text: Apertus v1.5 audio input. 8B was as accurate as 70B on our test phrases, and faster.
+LISTENER_MODEL = os.environ.get("LISTENER_MODEL", "apertus-v1-5-8b")
+# Voice template: WeSpeaker ResNet34 (VoxCeleb2, CC BY 4.0), ONNX, in MODELS_DIR.
+VOICE_MODEL = MODELS_DIR / os.environ.get("VOICE_MODEL", "voxceleb_resnet34_LM.onnx")
+# Answering hotel questions is switched off for now: the robot offers check-in only.
+QA_ENABLED = os.environ.get("QA_ENABLED", "").lower() in ("1", "true", "yes")
+# Base64 WAV from the robot screen: 16 kHz mono 16-bit, at most ~30 s.
+MAX_AUDIO_B64 = 1_400_000

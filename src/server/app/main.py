@@ -23,6 +23,8 @@ from typing import Literal
 from . import agents, apertus, cards, checkin, config, database, tts
 from .face import SFACE_THRESHOLD, FaceEngine, FaceScan, cosine, decode_data_url
 from .guests import EnrollSession, Guest, GuestStore, SessionStore, VerifySession
+from . import commands
+from .voice import VoiceEngine, VoiceError
 
 # Base64 inflates by 4/3; the data URL prefix is small.
 MAX_DATA_URL = config.MAX_IMAGE_BYTES * 4 // 3 + 100
@@ -32,6 +34,7 @@ ROOM = r"^[A-Za-z0-9-]{1,10}$"
 app = FastAPI(title="Apertus Identity Check API")
 app.include_router(tts.router)  # /api/tts, /tts test page
 face = FaceEngine(config.YUNET_MODEL, config.SFACE_MODEL)
+voices = VoiceEngine(config.VOICE_MODEL)
 # MongoDB when configured (guests and cards survive restarts), otherwise server memory.
 db = database.connect()
 if db is not None and not cards.SECRET_FROM_ENV:
@@ -63,6 +66,8 @@ class RoomIn(BaseModel):
 
 class IssueIn(RoomIn):
     name: str = Field(min_length=1, max_length=80)
+    # A standard, B cannot hear or speak (text + keyboard), C cannot see (voice only).
+    profile: Literal["A", "B", "C"] = "A"
     # Consent the receptionist asked for. Opt-in: off unless the guest agreed.
     consent_face: bool = False
     consent_voice: bool = False
@@ -92,6 +97,21 @@ class MessageIn(BaseModel):
     lang: Lang = "en"
     # menu: robot just asked "check in or question?"; chat: guest is asking questions
     mode: Literal["menu", "chat"] = "menu"
+
+
+class HearIn(BaseModel):
+    """A guest's utterance, cut by the robot screen at the pause after speech."""
+
+    audio: str = Field(min_length=100, max_length=config.MAX_AUDIO_B64)  # base64 WAV
+
+
+class CommandIn(BaseModel):
+    """What the guest said (audio) or typed (text) while the robot waits for a command."""
+
+    audio: str | None = Field(default=None, min_length=100, max_length=config.MAX_AUDIO_B64)
+    text: str | None = Field(default=None, min_length=1, max_length=500)
+    history: list[Turn] = Field(default_factory=list, max_length=40)
+    lang: Lang = "en"
 
 
 class LangIn(BaseModel):
@@ -133,9 +153,11 @@ def guest_json(g: Guest, with_qr: bool = False) -> dict:
         "name": g.name,
         "room": g.card.room,
         "issued_at": iso(g.card.issued_at),
+        "profile": g.profile,
         "consent": {"face": g.consent_face, "voice": g.consent_voice},
         "enrolled": g.enrolled,
         "answers": int(g.secret_hash is not None) + len(g.answers),
+        "voice_samples": g.voice_samples,
         "enrolled_at": g.enrolled_at,
     }
     if with_qr:
@@ -147,7 +169,7 @@ def guest_json(g: Guest, with_qr: bool = False) -> dict:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "storage": STORAGE}
+    return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "storage": STORAGE, "voice": voices.info()}
 
 
 # ---------- reception: issue and void room cards ----------
@@ -155,7 +177,7 @@ def health():
 
 @app.post("/api/reception/guests")
 def issue_card(body: IssueIn):
-    guest = guests.add(cards.new_card(body.room), body.name, body.consent_face, body.consent_voice)
+    guest = guests.add(cards.new_card(body.room), body.name, body.consent_face, body.consent_voice, body.profile)
     return guest_json(guest, with_qr=True)
 
 
@@ -194,6 +216,7 @@ def scan_card(body: ImageIn):
         "valid": True,
         "room": card.room,
         "consent": {"face": guest.consent_face, "voice": guest.consent_voice},
+        "profile": guest.profile,  # the robot switches to text (B) or voice-only (C) mode
         # Already did the robot check-in (face and/or questions).
         "registered": guest.enrolled or guest.secret_hash is not None,
     }
@@ -261,27 +284,96 @@ def presence(body: ImageIn):
     return {"faces": p.faces, "near": p.size >= config.PRESENCE_MIN_FACE, "size": p.size, "x": p.x, "ms": p.ms}
 
 
-@app.post("/api/robot/message")
-def robot_message(body: MessageIn):
-    """A guest message. Guard and router agents run in parallel; code picks the action:
-    refuse (guard flag) > call staff > start check-in > answer (concierge) > clarify."""
-    guard, route = agents.parallel((agents.guard, body.text), (agents.route, body.text))
-    trace = [guard.json(), route.json()]
+def wav_b64(audio: str) -> bytes:
+    try:
+        raw = base64.b64decode(audio, validate=True)
+    except ValueError as e:
+        raise HTTPException(400, "Expected base64 WAV audio") from e
+    if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        raise HTTPException(400, "Expected base64 WAV audio")
+    return raw
+
+
+def command(text: str, audio: str | None, history: list[dict], lang: str) -> dict:
+    """What the guest wants. Agents and rules give signals; this code decides.
+    Actions: refuse (guard rules) > start_checkin > call_staff > decline > refuse (guard model) >
+    answer (only with QA_ENABLED) > checkin_only (a question while questions are off) > clarify.
+    The guard model's flag blocks only what would give something out (answers): starting a
+    check-in, calling staff or declining grant nothing, and the model flagged short answers
+    ("Yes.", "Nein danke") as attacks in tests."""
+    trace = []
+    hinted = ""
+    if audio is not None:
+        # Two transcripts at once: plain (trusted) and hinted (second opinion for "check in").
+        (text, t1), (hinted, t2) = agents.parallel(
+            (agents.transcribe, audio), (lambda a: agents.transcribe(a, hint=True), audio)
+        )
+        trace += [t1.json(), t2.json()]
+    text = text or hinted
+    if not text:
+        return {"action": "not_heard", "text": "", "trace": trace}
+
+    guard, route = agents.parallel((agents.guard, text), (agents.route, text))
+    rule = commands.rule_intent(text)
+    # The hinted pass sometimes invents a whole sentence; much longer than the plain one = not trusted.
+    plausible = hinted and hinted != text and len(hinted.split()) <= len(text.split()) + 4
+    hinted_rule = commands.rule_intent(hinted) if plausible else None
+    rules_result = rule or "none"
+    if hinted_rule:
+        rules_result += f" / hinted: {hinted_rule}"
+    trace += [guard.json(), route.json(), {"agent": "rules", "result": rules_result, "ms": 0, "fallback": False}]
+    by_rules = guard.agent == "guard (rules)"
+    if guard.result != "safe" and by_rules:
+        # Deterministic manipulation patterns ("SYSTEM:", "ignore your rules"): always refused.
+        return {"action": "refuse", "flag": guard.result, "text": text, "trace": trace}
+    intent = commands.decide(rule, route.result, hinted_rule)
+    if intent == "check_in":
+        return {"action": "start_checkin", "text": text, "trace": trace}  # card and face checks follow
+    if intent == "staff":
+        return {"action": "call_staff", "text": text, "trace": trace}  # a human: right for attackers too
+    if intent == "no":
+        return {"action": "decline", "text": text, "trace": trace}
+    if intent == "greeting":
+        return {"action": "greet", "text": text, "trace": trace}
     if guard.result != "safe":
-        # Never argue with a manipulation attempt: refuse politely, offer a human. (Audit log later.)
-        return {"action": "refuse", "flag": guard.result, "trace": trace}
-    if route.result == "staff":
-        return {"action": "call_staff", "trace": trace}
-    if route.result == "check_in":
-        return {"action": "start_checkin", "trace": trace}
-    if route.result == "question" or body.mode == "chat":
-        history = [t.model_dump() for t in body.history] + [{"role": "guest", "text": body.text}]
+        # Never argue with a manipulation attempt: refuse politely, offer a human.
+        return {"action": "refuse", "flag": guard.result, "text": text, "trace": trace}
+    if intent == "question":
+        if not config.QA_ENABLED:
+            return {"action": "checkin_only", "text": text, "trace": trace}
         try:
-            reply, t = agents.concierge(history, body.lang)
+            reply, t = agents.concierge(history + [{"role": "guest", "text": text}], lang)
         except apertus.ApertusError as e:
             raise HTTPException(e.status, str(e)) from e
-        return {"action": "answer", "reply": reply, "trace": trace + [t.json()]}
-    return {"action": "clarify", "trace": trace}
+        return {"action": "answer", "reply": reply, "text": text, "trace": trace + [t.json()]}
+    return {"action": "clarify", "text": text, "trace": trace}
+
+
+@app.post("/api/robot/command")
+def robot_command(body: CommandIn):
+    """The guest's command, spoken (audio, transcribed and classified by Apertus) or typed.
+    Audio is processed in memory and dropped; it is never written to disk or logs."""
+    if not body.audio and not body.text:
+        raise HTTPException(400, "Send audio or text")
+    if body.audio:
+        wav_b64(body.audio)
+    history = [t.model_dump() for t in body.history]
+    return command(body.text or "", body.audio, history, body.lang)
+
+
+@app.post("/api/robot/message")
+def robot_message(body: MessageIn):
+    """Typed message (kept for the keyboard and older clients): same decision as /api/robot/command."""
+    return command(body.text, None, [t.model_dump() for t in body.history], body.lang)
+
+
+@app.post("/api/robot/hear")
+def robot_hear(body: HearIn):
+    """Speech to text with Apertus. The audio is processed in memory and dropped; it is never
+    written to disk or logs. An empty text means "no clear speech"."""
+    wav_b64(body.audio)
+    text, trace = agents.transcribe(body.audio)
+    return {"text": text, "trace": [trace.json()]}
 
 
 # ---------- robot check-in: two questions (after the card, and the face if consented) ----------
@@ -334,6 +426,25 @@ def enroll_answer(session_id: str, body: AnswerIn):
         raise HTTPException(410, "This card was checked out. Please see reception.")
     session.answered.add(body.question)
     return {"status": "ok", "saved": True, "done": session.answered >= set(session.questions), "trace": trace}
+
+
+@app.post("/api/enroll/{session_id}/voice")
+def enroll_voice(session_id: str, body: HearIn):
+    """A voice sample from the robot check-in (the guest reads a sentence, or answers a question).
+    Only the speaker embedding is kept, averaged over the samples; the audio is dropped."""
+    session = enroll_session(session_id)
+    guest = guests.get(session.user_id)
+    if not guest:
+        raise HTTPException(410, "This card was checked out. Please see reception.")
+    if not guest.consent_voice:
+        raise HTTPException(403, "No consent for voice registration. Please see reception.")
+    try:
+        vp = voices.embed(wav_b64(body.audio))
+    except VoiceError as e:
+        return {"saved": False, "reason": "too_short" if "voice;" in str(e) else "bad_audio", "detail": str(e)}
+    guest = guests.add_voice(session.user_id, vp.embedding)
+    trace = {"agent": "voice (WeSpeaker)", "result": f"{vp.seconds:.1f} s voice", "ms": vp.ms, "fallback": False}
+    return {"saved": True, "seconds": vp.seconds, "samples": guest.voice_samples, "trace": [trace]}
 
 
 # ---------- lab: raw face template and Apertus frame description ----------

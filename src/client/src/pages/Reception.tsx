@@ -166,7 +166,11 @@ export default function Reception() {
 }
 
 function robotText(g: Guest) {
-  const done = [g.enrolled && 'face saved', g.answers > 0 && `${g.answers} answers saved`].filter(Boolean)
+  const done = [
+    g.enrolled && 'face saved',
+    g.voice_samples > 0 && `voice saved (${g.voice_samples} samples)`,
+    g.answers > 0 && `${g.answers} answers saved`,
+  ].filter(Boolean)
   return done.length ? `Robot: ${done.join(', ')}.` : 'Not at the robot yet.'
 }
 

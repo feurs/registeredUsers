@@ -28,6 +28,10 @@ def _now() -> str:
 class Guest:
     card: Card
     name: str = ""  # kept out of the QR, which anyone can read
+    # How the robot talks with this guest (set at reception, with the guest's agreement):
+    #   A = standard (voice), B = cannot hear or speak (text on screen + keyboard),
+    #   C = cannot see the screen (voice only, no keyboard).
+    profile: str = "A"
     # Asked by the receptionist at check-in. Biometrics are a special category of personal
     # data (Swiss FADP / GDPR), so the robot enrols only what the guest agreed to.
     consent_face: bool = False
@@ -39,10 +43,20 @@ class Guest:
     secret_hash: bytes | None = None
     secret_salt: bytes | None = None
     answers: dict[str, str] = field(default_factory=dict)
+    # Voice template (voice.py): mean of the speaker embeddings recorded at the robot, with consent.
+    voice: np.ndarray | None = None
+    voice_samples: int = 0
+    voice_at: str | None = None
 
     @property
     def enrolled(self) -> bool:
         return self.feature is not None
+
+
+def merge_voice(old: np.ndarray | None, samples: int, new: np.ndarray) -> np.ndarray:
+    """Running mean of L2-normalised speaker embeddings, normalised again."""
+    total = new if old is None else old * samples + new
+    return (total / (np.linalg.norm(total) + 1e-9)).astype(np.float32)
 
 
 class GuestStore:
@@ -52,9 +66,11 @@ class GuestStore:
         self._guests: dict[str, Guest] = {}
         self._lock = Lock()
 
-    def add(self, card: Card, name: str = "", consent_face: bool = False, consent_voice: bool = False) -> Guest:
+    def add(
+        self, card: Card, name: str = "", consent_face: bool = False, consent_voice: bool = False, profile: str = "A"
+    ) -> Guest:
         with self._lock:
-            guest = self._guests[card.user_id] = Guest(card, name, consent_face, consent_voice)
+            guest = self._guests[card.user_id] = Guest(card, name, profile, consent_face, consent_voice)
         return guest
 
     def get(self, user_id: str) -> Guest | None:
@@ -70,6 +86,15 @@ class GuestStore:
             guest = self._guests.get(user_id)
             if guest:
                 guest.feature, guest.enrolled_at = feature, _now()
+            return guest
+
+    def add_voice(self, user_id: str, embedding: np.ndarray) -> Guest | None:
+        with self._lock:
+            guest = self._guests.get(user_id)
+            if guest:
+                guest.voice = merge_voice(guest.voice, guest.voice_samples, embedding)
+                guest.voice_samples += 1
+                guest.voice_at = _now()
             return guest
 
     def save_answer(self, user_id: str, question_id: str, answer: str) -> Guest | None:

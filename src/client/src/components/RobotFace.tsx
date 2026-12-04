@@ -12,18 +12,20 @@ type Props = {
   level?: number
   /** Voice detected: sound waves next to the ears. */
   hearing?: boolean
+  /** The robot's turn is over and it waits for the guest: the ears glow steadily. */
+  listening?: boolean
 }
 
 const EYES = [155, 245] as const
 const EYE_Y = 172
 
 /** The concierge robot's avatar. Placeholder art: one SVG, animated with motion. */
-export default function RobotFace({ mood, look = 0, level = 0, hearing = false }: Props) {
+export default function RobotFace({ mood, look = 0, level = 0, hearing = false, listening = false }: Props) {
   const blink = useBlink(mood !== 'sleep' && mood !== 'happy')
   const asleep = mood === 'sleep'
   const dx = mood === 'thinking' ? 8 : Math.max(-1, Math.min(1, look)) * 9
   const dy = mood === 'thinking' ? -10 : 2
-  const ear = asleep ? 0.15 : 0.25 + Math.min(1, level) * 0.75
+  const ear = asleep ? 0.15 : hearing ? 0.6 + Math.min(1, level) * 0.4 : listening ? 0.55 : 0.25
 
   return (
     <motion.svg
