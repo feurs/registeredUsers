@@ -1,0 +1,520 @@
+# Hotel Robot — Dialogue Phrases
+
+*Sections 1–14 are service scenarios; sections 15–16 contain reusable modules and exception handling. All scenarios inherit the shared rules. Stage directions in italics are not spoken.*
+
+## 1. Welcome greeting
+
+### Welcome
+
+Hello! Welcome to our hotel. I'm your automated hotel assistant. How may I help you today?
+
+## 2. Persona A — Card activation / reactivation
+
+### Branch A — Card activation (biometric enrollment)
+
+#### Request ID card
+
+Of course! To set up your biometric identification, please first place your ID card on the card reader.
+
+#### Scan face
+
+Now please slowly turn your head to the left, then to the right.
+
+#### Record voice
+
+Please read the following text aloud to register your voice: [text]
+
+*[Proceed only after all required checks and the card operation succeed. Otherwise use the shared failure or technical-error flow in section 16.]*
+
+#### Verification successful — Key card activated
+
+Your key card has been successfully activated. You can take it now.
+
+### Branch B — Card reactivation
+
+#### Scan card
+
+Yes, of course. Please hold your key card against the card reader.
+
+#### Scan face
+
+Now please slowly turn your head to the left, then to the right.
+
+#### Verify identity
+
+For voice verification, please read the following text aloud: [text]
+
+*[Proceed only after all required checks and the card operation succeed. Otherwise use the shared failure or technical-error flow in section 16.]*
+
+#### Verification successful — Key card reactivated
+
+Your key card has been successfully reactivated. You can take it now.
+
+
+*Failure branch: use section 16.1 for failed verification; for failed enrollment capture, use section 16.4. Never activate a card after a failed check.*
+
+## 3. Persona B --- Deaf / non-speaking guest
+
+### Scan card
+
+Please hold your key card against the card reader.
+
+### Scan face
+
+Now slowly turn your head to the left, then to the right.
+
+### Verify identity — Security questions
+
+*Use the shared keyboard-based security-question module in section 15.3. All required answers and face verification must pass.*
+
+*[Proceed only after all required checks and the card operation succeed. Otherwise use the shared failure or technical-error flow in section 16.]*
+
+### Verification successful — Key card activated
+
+Your key card has been successfully activated. You can take it now.
+
+
+*Failure branch: use section 16.1 for failed verification; for failed enrollment capture, use section 16.4. Never activate a card after a failed check.*
+
+## 4. Persona C --- Blind guest
+
+### Scan card
+
+Yes, of course. The card reader is right in front of you, at waist height. Hold your card against it until you hear a beep.
+
+### Scan face
+
+Thank you. Please turn towards the sound of my voice and lift your head a little. Now slowly turn your head to the left, then to the right.
+
+### Verify identity
+
+For voice verification, please repeat after me: [text]
+
+*[Proceed only after all required checks and the card operation succeed. Otherwise use the shared failure or technical-error flow in section 16.]*
+
+### Verification successful — Key card activated
+
+Your key card has been successfully activated. It's in the slot below the card reader.
+
+
+*Failure branch: use section 16.1 for failed verification; for failed enrollment capture, use section 16.4. Never activate a card after a failed check.*
+
+## 5. Persona A — Noisy check-in (no voice biometrics)
+
+### Scan card
+
+Yes, of course. Please hold your key card against the card reader.
+
+### Scan face
+
+Now slowly turn your head to the left, then to the right.
+
+### Verify identity — Security questions
+
+*Use the shared keyboard-based security-question module in section 15.3. All required answers and face verification must pass.*
+
+*[Proceed only after all required checks and the card operation succeed. Otherwise use the shared failure or technical-error flow in section 16.]*
+
+### Verification successful — Key card activated
+
+Your key card has been successfully activated. You can take it now.
+
+
+*Failure branch: use section 16.1 for failed verification; for failed enrollment capture, use section 16.4. Never activate a card after a failed check.*
+
+## 6. Persona A — Lost key card
+
+### Request guest details
+
+I'm sorry to hear that you've lost your key card. Please enter your room number, first name and last name on the screen using the keyboard.
+
+**Guest (keyboard input):** `[room_number]`, `[first_name]`, `[last_name]`
+
+### Find guest record
+
+*[Find a unique active guest record matching the submitted details. If none or multiple match, use section 16.2. Check availability of the required biometric templates before capture (section 16.3). Compare only against this record (1:1), never search the entire biometric database.]*
+
+### Scan face
+
+Now please slowly turn your head to the left, then to the right.
+
+### Verify identity
+
+For voice verification, please read the following text aloud: [text]
+
+### Verification successful — Single-use card issued
+
+*[After all checks pass, revoke the lost key card, confirm revocation is effective, then issue a single-use key card. If either operation fails, use section 16.6; do not announce success.]*
+
+Your identity has been verified. Your lost key card has been deactivated. Here is your single-use key card. It can only be used once to unlock your room. You can take it now.
+
+### Verification failed
+
+*Use the shared retry and staff-assistance flow in section 16.1.*
+
+## 7. Persona B — Lost key card (deaf / non-speaking guest)
+
+*All instructions and options are displayed on the screen.*
+
+### Request guest details
+
+I'm sorry to hear that you've lost your key card. Please enter your room number, first name and last name using the keyboard.
+
+**Guest (keyboard input):** `[room_number]`, `[first_name]`, `[last_name]`
+
+### Find guest record
+
+*[Find a unique active guest record matching the submitted details. If none or multiple match, use section 16.2. Check availability of the required biometric templates before capture (section 16.3). Compare only against this record (1:1), never search the entire biometric database.]*
+
+### Scan face
+
+Now slowly turn your head to the left, then to the right.
+
+### Verify identity — Security questions
+
+*Use the shared keyboard-based security-question module in section 15.3. All required answers and face verification must pass.*
+
+### Verification successful — Single-use card issued
+
+*[After all checks pass, revoke the lost key card, confirm revocation is effective, then issue a single-use key card. If either operation fails, use section 16.6; do not announce success.]*
+
+Your identity has been verified. Your lost key card has been deactivated. Here is your single-use key card. It can only be used once to unlock your room. You can take it now.
+
+### Verification failed
+
+*Use the shared retry and staff-assistance flow in section 16.1.*
+
+## 8. Persona C — Lost key card (blind guest)
+
+*All instructions and responses are spoken.*
+
+### Request guest details
+
+I'm sorry to hear that you've lost your key card. Please tell me your room number, first name and last name.
+
+**Guest (voice input):** `[room_number]`, `[first_name]`, `[last_name]`
+
+### Confirm recognized details
+
+*[Use a private audio channel to read back the recognized details. If unavailable, offer staff assistance rather than announcing the room number publicly.]*
+
+Did I understand your details correctly? Please say "Yes" or "Correct my details."
+
+*[If correction is requested, collect the details again and repeat confirmation.]*
+
+### Find guest record
+
+*[Find a unique active guest record matching the submitted details. If none or multiple match, use section 16.2. Check availability of the required biometric templates before capture (section 16.3). Compare only against this record (1:1), never search the entire biometric database.]*
+
+### Scan face
+
+Thank you. Please turn towards the sound of my voice and lift your head a little. Now slowly turn your head to the left, then to the right.
+
+### Verify identity
+
+For voice verification, please repeat after me: [text]
+
+### Verification successful — Single-use card issued
+
+*[After all checks pass, revoke the lost key card, confirm revocation is effective, then issue a single-use key card. If either operation fails, use section 16.6; do not announce success.]*
+
+Your identity has been verified. Your lost key card has been deactivated. Your single-use key card is in the slot below the card reader, right in front of you. It can only be used once to unlock your room.
+
+### Verification failed
+
+*Use the shared retry and staff-assistance flow in section 16.1.*
+
+## 9. Persona A — Lost key card (noisy check-in, no voice biometrics)
+
+### Request guest details
+
+I'm sorry to hear that you've lost your key card. Please enter your room number, first name and last name on the screen using the keyboard.
+
+**Guest (keyboard input):** `[room_number]`, `[first_name]`, `[last_name]`
+
+### Find guest record
+
+*[Find a unique active guest record matching the submitted details. If none or multiple match, use section 16.2. Check availability of the required biometric templates before capture (section 16.3). Compare only against this record (1:1), never search the entire biometric database.]*
+
+### Scan face
+
+Now slowly turn your head to the left, then to the right.
+
+### Verify identity — Security questions
+
+*Use the shared keyboard-based security-question module in section 15.3. All required answers and face verification must pass.*
+
+### Verification successful — Single-use card issued
+
+*[After all checks pass, revoke the lost key card, confirm revocation is effective, then issue a single-use key card. If either operation fails, use section 16.6; do not announce success.]*
+
+Your identity has been verified. Your lost key card has been deactivated. Here is your single-use key card. It can only be used once to unlock your room. You can take it now.
+
+### Verification failed
+
+*Use the shared retry and staff-assistance flow in section 16.1.*
+
+## 10. Persona A — Wi-Fi password request
+
+### Request verification
+
+**Guest:** Hello, I don't have the Wi-Fi password.
+
+**Robot:** Wi-Fi access is reserved for registered hotel guests. Please hold your key card up to the scanner to verify your guest access.
+
+*[The robot reads the card and checks for an active guest record in the hotel database.]*
+
+### Branch A — Guest access verified
+
+**Robot:** Thank you. Your guest access has been verified. The Wi-Fi password is displayed on the screen.
+
+**Screen:**
+
+- Network: `[wifi_ssid]`
+- Password: `[wifi_password]`
+
+**Robot:** Thank you, and enjoy your stay!
+
+### Branch B — Verification failed (guest not found)
+
+**Robot:** I'm sorry, I couldn't find an active guest record associated with this card. Please contact the reception staff for assistance.
+
+**Robot:** Thank you, and have a nice day!
+
+
+
+*If the key card is lost or unreadable, use section 16.5. For database errors, use section 16.6.*
+
+## 11. Persona B — Wi-Fi password request (deaf / non-speaking guest)
+
+*All instructions and responses are displayed on the screen.*
+
+### Request verification
+
+**Guest (keyboard input):** I don't have the Wi-Fi password.
+
+**Screen:** Wi-Fi access is reserved for registered hotel guests. Please hold your key card up to the scanner to verify your guest access.
+
+*[The robot reads the card and checks for an active guest record.]*
+
+### Branch A — Guest access verified
+
+**Screen:** Thank you. Your guest access has been verified. Here are your Wi-Fi details:
+
+- Network: `[wifi_ssid]`
+- Password: `[wifi_password]`
+
+**Screen:** Thank you, and enjoy your stay!
+
+### Branch B — Verification failed (guest not found)
+
+**Screen:** I'm sorry, I couldn't find an active guest record associated with this card. Please contact the reception staff for assistance.
+
+**Screen:** Thank you, and have a nice day!
+
+
+*If the key card is lost or unreadable, use section 16.5. For database errors, use section 16.6.*
+
+## 12. Persona C — Wi-Fi password request (blind guest)
+
+*All instructions are spoken. Wi-Fi credentials are provided through an accessible private audio channel or with staff assistance.*
+
+### Request verification
+
+**Guest:** Hello, I don't have the Wi-Fi password.
+
+**Robot:** Wi-Fi access is reserved for registered hotel guests. The card reader is right in front of you, at waist height. Please hold your key card against it until you hear a beep.
+
+*[Beep. The robot checks for an active guest record.]*
+
+### Branch A — Guest access verified
+
+**Robot:** Thank you. Your guest access has been verified. I can provide your Wi-Fi details privately. Would you like to use the private audio option or receive assistance from a member of our reception staff?
+
+**Guest (voice input):** `[selected_option]`
+
+**Private audio (if selected and available):** The network name is [wifi_ssid]. The password is [wifi_password].
+
+**Robot (after private delivery):** Thank you, and enjoy your stay!
+
+**If staff assistance is selected or private audio is unavailable:** Use section 16.7.
+
+### Branch B — Verification failed (guest not found)
+
+**Robot:** I'm sorry, I couldn't find an active guest record associated with this card. Please contact the reception staff for assistance.
+
+**Robot:** Thank you, and have a nice day!
+
+
+*If the key card is lost or unreadable, use section 16.5. For database errors, use section 16.6.*
+
+## 13. Persona A — Wi-Fi password request (noisy check-in, no voice biometrics)
+
+*No biometric verification is required. The robot uses the key card, as in section 10. Instructions are also displayed on the screen.*
+
+### Request verification
+
+**Guest (voice or keyboard input):** I don't have the Wi-Fi password.
+
+**Robot / Screen:** Wi-Fi access is reserved for registered hotel guests. Please hold your key card up to the scanner to verify your guest access.
+
+*[The robot reads the card and checks for an active guest record.]*
+
+### Branch A — Guest access verified
+
+**Robot / Screen:** Thank you. Your guest access has been verified. The Wi-Fi password is displayed on the screen.
+
+**Screen:**
+
+- Network: `[wifi_ssid]`
+- Password: `[wifi_password]`
+
+**Robot / Screen:** Thank you, and enjoy your stay!
+
+### Branch B — Verification failed (guest not found)
+
+**Robot / Screen:** I'm sorry, I couldn't find an active guest record associated with this card. Please contact the reception staff for assistance.
+
+**Robot / Screen:** Thank you, and have a nice day!
+
+
+*If the key card is lost or unreadable, use section 16.5. For database errors, use section 16.6.*
+
+## 14. General hotel information — All personas
+
+*No identity verification, key card or biometric data is required for publicly available hotel information. Responses are spoken and displayed on the screen. Guests may ask questions by voice or keyboard.*
+
+### Request information
+
+**Guest (voice or keyboard input):** [hotel_question]
+
+### Branch A — Information available
+
+**Robot / Screen:** Certainly. [hotel_information]
+
+**Robot / Screen:** Is there anything else I can help you with?
+
+**Guest (voice or keyboard input):** `[next_question_or_no]`
+
+*Repeat the information request as needed.*
+
+### Branch B — Information unavailable
+
+**Robot / Screen:** I'm sorry, I don't have that information at the moment. Please contact the reception staff for assistance.
+
+**Robot / Screen:** Is there anything else I can help you with?
+
+### End conversation
+
+**Robot / Screen:** Thank you, and have a wonderful day!
+
+## 15. Shared interaction and verification modules
+
+### 15.1 Interaction modes
+
+| Mode | Input | Output |
+| --- | --- | --- |
+| Standard | Voice or keyboard | Voice and screen |
+| Text | Keyboard / touch | Screen |
+| Voice-only | Voice | Spoken instructions and private audio for sensitive details |
+
+Guests may choose their interaction mode. Available verification methods depend on their enrolled data, not their disability or interaction mode. The persona scenarios above are examples of these combinations. Wi-Fi access uses the same card-check service for all modes; voice biometrics are not required.
+
+### 15.2 Verification rules
+
+- For card-based biometric verification, resolve the active guest record from the card before comparing templates. For lost cards, use the confirmed guest details. Use 1:1 matching and liveness checks; do not identify guests by searching all biometric templates.
+- Check that required templates are available and authorized for use before capture. Enrollment is not a match against an existing template; failed capture must not be treated as successful enrollment.
+- Only announce card activation, revocation or issuance after the corresponding operation is confirmed.
+- For Wi-Fi, a valid key card establishes guest access, not personal identity. Clear credentials from the screen after completion or timeout.
+
+### 15.3 Security questions — reusable module
+
+Please type your answer to the following security question using the keyboard: [question]
+
+**Guest (keyboard input):** `[answer]`
+
+Please type your answer to the next security question: [question]
+
+**Guest (keyboard input):** `[answer]`
+
+*[Repeat until all required questions are answered. Validate the complete set without revealing which answers were incorrect. Use pre-established private answers or a guest-selected secret, not room number, name or publicly knowable booking details. If no suitable verification method is available, request staff assistance. Do not use questions alone to authorize room access.]*
+
+## 16. Common error handling
+
+### 16.1 Verification failed / retry limit
+
+I'm sorry, I couldn't verify your identity. Would you like to try again or wait for a member of our reception staff?
+
+**Options:** `Try again` / `Wait for staff`
+
+*[Allow at most three failed verification attempts in total, including repeated sessions for the same guest/service. Restart the required checks on retry; do not reset the counter on cancellation. At the limit, stop automated verification and offer staff assistance.]*
+
+The maximum number of verification attempts has been reached. Please wait for a member of our reception staff to assist you.
+
+*Use section 16.7 for staff assistance. The three-attempt limit is a configurable design default.*
+
+### 16.2 Guest record not found or ambiguous
+
+I'm sorry, I couldn't find a matching active guest record. Please check your details or request assistance from our reception staff.
+
+*[Do not disclose other guest records. If the guest has no active booking, refer them to reception; do not issue a card or disclose restricted information.]*
+
+### 16.3 Biometrics unavailable
+
+I'm sorry, the required verification method is not available for your guest profile. Please request assistance from our reception staff.
+
+*[Do not silently downgrade to a weaker verification method.]*
+
+### 16.4 Capture or enrollment error
+
+I couldn't capture your face clearly. Please position yourself in front of the camera and try again.
+
+I couldn't hear you clearly. Please try again or request staff assistance.
+
+*[Use the relevant prompt only. Limit capture retries to three; then use section 16.7. Do not save incomplete enrollment as successful.]*
+
+### 16.5 Key card unreadable or missing
+
+I couldn't read your key card. Please hold it against the card reader again.
+
+*[After repeated read failures, offer staff assistance. If the card is lost, offer the appropriate lost-card service (sections 6–9) or staff assistance for Wi-Fi. Do not assume a single-use card grants Wi-Fi access unless the system explicitly supports it.]*
+
+### 16.6 Technical error / card operation failure
+
+I'm sorry, the service is temporarily unavailable. Please request assistance from our reception staff.
+
+I'm sorry, I couldn't complete the key card operation. Please wait for assistance.
+
+*[Stop on database, lock-system or dispenser failure. Do not disclose credentials or announce success. Record the operation status securely to prevent duplicate issuance; staff must reconcile any partial operation.]*
+
+### 16.7 Staff assistance
+
+*[Send a staff-assistance request. Only after acknowledgement:]*
+
+I've notified a member of our reception staff. Please wait here for assistance.
+
+*[If notification fails:]*
+
+I'm sorry, I couldn't contact our reception staff automatically. Please contact reception directly.
+
+### 16.8 Cancellation and inactivity
+
+Would you like to cancel this request?
+
+Your request has been cancelled. Is there anything else I can help you with?
+
+Are you still there? Please respond to continue.
+
+*[After a configurable inactivity timeout, end the session, clear displayed personal data and credentials, stop capture, and discard unneeded temporary data. Do not reverse completed security operations automatically.]*
+
+### 16.9 Card collection reminder
+
+Please remember to take your card before leaving.
+
+*[Use only when a card is actually present and collection has not been detected. If the hardware supports secure retention, secure uncollected cards after timeout; otherwise notify staff.]*
+
+### 16.10 Shared closing
+
+Thank you, and enjoy your stay!
+
+*[Use the selected interaction mode. Do not close a pending staff-assistance request as if the service had succeeded.]*
