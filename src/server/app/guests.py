@@ -1,9 +1,10 @@
-"""In-memory guests and robot sessions.
+"""Guests and robot sessions.
 
-Nothing is written to disk and no photos are kept. A guest is a card (user id + room),
-the consent given at reception, and, after their first visit to the robot, a 128-number
-face template (only with face consent). Everything is
-gone when the server stops; checkout deletes the guest and voids the card.
+No photos are kept. A guest is a card (user id + room), their name and the consent given
+at reception, and, after their first visit to the robot, a 128-number face template (only
+with face consent). GuestStore keeps them in memory: gone when the server stops. With
+MONGODB_CONNECTION_URL set, database.MongoGuestStore (same methods) is used instead.
+Checkout deletes the guest and voids the card. Sessions always live in memory.
 """
 
 import random
@@ -26,6 +27,7 @@ def _now() -> str:
 @dataclass
 class Guest:
     card: Card
+    name: str = ""  # kept out of the QR, which anyone can read
     # Asked by the receptionist at check-in. Biometrics are a special category of personal
     # data (Swiss FADP / GDPR), so the robot enrols only what the guest agreed to.
     consent_face: bool = False
@@ -50,9 +52,9 @@ class GuestStore:
         self._guests: dict[str, Guest] = {}
         self._lock = Lock()
 
-    def add(self, card: Card, consent_face: bool = False, consent_voice: bool = False) -> Guest:
+    def add(self, card: Card, name: str = "", consent_face: bool = False, consent_voice: bool = False) -> Guest:
         with self._lock:
-            guest = self._guests[card.user_id] = Guest(card, consent_face, consent_voice)
+            guest = self._guests[card.user_id] = Guest(card, name, consent_face, consent_voice)
         return guest
 
     def get(self, user_id: str) -> Guest | None:

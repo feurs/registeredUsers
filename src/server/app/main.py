@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from typing import Literal
 
-from . import agents, apertus, cards, checkin, config, tts
+from . import agents, apertus, cards, checkin, config, database, tts
 from .face import SFACE_THRESHOLD, FaceEngine, FaceScan, cosine, decode_data_url
 from .guests import EnrollSession, Guest, GuestStore, SessionStore, VerifySession
 
@@ -32,7 +32,12 @@ ROOM = r"^[A-Za-z0-9-]{1,10}$"
 app = FastAPI(title="Apertus Identity Check API")
 app.include_router(tts.router)  # /api/tts, /tts test page
 face = FaceEngine(config.YUNET_MODEL, config.SFACE_MODEL)
-guests = GuestStore()
+# MongoDB when configured (guests and cards survive restarts), otherwise server memory.
+db = database.connect()
+if db is not None and not cards.SECRET_FROM_ENV:
+    cards.use_secret(database.card_secret(db))
+guests = database.MongoGuestStore(db) if db is not None else GuestStore()
+STORAGE = "mongodb" if db is not None else "memory"
 sessions = SessionStore()
 
 
@@ -57,9 +62,18 @@ class RoomIn(BaseModel):
 
 
 class IssueIn(RoomIn):
+    name: str = Field(min_length=1, max_length=80)
     # Consent the receptionist asked for. Opt-in: off unless the guest agreed.
     consent_face: bool = False
     consent_voice: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def tidy_name(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("Name is required")
+        return v
 
 
 class Turn(BaseModel):
@@ -116,6 +130,7 @@ def iso(ts: int) -> str:
 def guest_json(g: Guest, with_qr: bool = False) -> dict:
     data = {
         "user_id": g.card.user_id,
+        "name": g.name,
         "room": g.card.room,
         "issued_at": iso(g.card.issued_at),
         "consent": {"face": g.consent_face, "voice": g.consent_voice},
@@ -132,7 +147,7 @@ def guest_json(g: Guest, with_qr: bool = False) -> dict:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS}
+    return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "storage": STORAGE}
 
 
 # ---------- reception: issue and void room cards ----------
@@ -140,7 +155,7 @@ def health():
 
 @app.post("/api/reception/guests")
 def issue_card(body: IssueIn):
-    guest = guests.add(cards.new_card(body.room), body.consent_face, body.consent_voice)
+    guest = guests.add(cards.new_card(body.room), body.name, body.consent_face, body.consent_voice)
     return guest_json(guest, with_qr=True)
 
 

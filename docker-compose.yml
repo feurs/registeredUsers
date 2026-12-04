@@ -1,0 +1,25 @@
+# Local MongoDB for guest storage (src/server/app/database). Runs on this machine only,
+# so guest data and face templates never leave it (on-premise / air-gapped deployable).
+#
+#   docker compose up -d mongo
+#   MONGODB_CONNECTION_URL=mongodb://127.0.0.1:27017   (in .env.local)
+#
+# Bound to localhost only, so no auth. Data survives restarts in the `mongo-data` volume;
+# `docker compose down -v` wipes it.
+
+services:
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  mongo-data:

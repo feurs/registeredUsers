@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type SubmitEvent } from 'react'
 import PageHeader from '../components/PageHeader'
 import RoomField from '../components/RoomField'
-import { api, type Consent, type Guest } from '../lib/api'
+import { api, type Consent, type Guest, type Health } from '../lib/api'
 import './Station.css'
 import './Reception.css'
 
@@ -9,6 +9,7 @@ const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-
 
 /** Simulated reception desk: issues signed room cards (QR) and checks guests out. */
 export default function Reception() {
+  const [name, setName] = useState('')
   const [room, setRoom] = useState('')
   // Opt-in: the receptionist ticks a box only after asking the guest.
   const [consent, setConsent] = useState<Consent>({ face: false, voice: false })
@@ -16,6 +17,11 @@ export default function Reception() {
   const [shown, setShown] = useState<string | null>(null) // user_id of the card on display
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [storage, setStorage] = useState<Health['storage'] | null>(null)
+
+  useEffect(() => {
+    api.health().then((h) => setStorage(h.storage), () => {})
+  }, [])
 
   const refresh = useCallback(async () => {
     try {
@@ -37,8 +43,9 @@ export default function Reception() {
     setBusy(true)
     setError(null)
     try {
-      const guest = await api.issueCard(room, consent)
+      const guest = await api.issueCard(name.trim(), room, consent)
       setShown(guest.user_id)
+      setName('')
       setRoom('')
       setConsent({ face: false, voice: false })
       await refresh()
@@ -64,6 +71,18 @@ export default function Reception() {
         <section className="station__panel">
           <form className="station__form" onSubmit={issue}>
             <p className="station__lead">Check a guest in and hand them their room card.</p>
+            <label className="room-field room-field--name">
+              Guest name
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                disabled={busy}
+                autoComplete="off"
+                placeholder="Anna Keller"
+                maxLength={80}
+                required
+              />
+            </label>
             <RoomField value={room} onChange={setRoom} disabled={busy} />
             <fieldset className="consent" disabled={busy}>
               <legend>The guest agrees that the night robot may store:</legend>
@@ -86,7 +105,7 @@ export default function Reception() {
               <p className="meta">Deleted at checkout. Without consent the guest can still get help from night staff.</p>
             </fieldset>
             <div className="station__actions">
-              <button type="submit" className="btn btn--primary btn--large" disabled={!room || busy}>
+              <button type="submit" className="btn btn--primary btn--large" disabled={!name.trim() || !room || busy}>
                 {busy ? 'Issuing…' : 'Issue room card'}
               </button>
             </div>
@@ -113,7 +132,8 @@ export default function Reception() {
               {guests.map((g) => (
                 <li key={g.user_id} className={g.user_id === shown ? 'guests__item--shown' : undefined}>
                   <span>
-                    <b>Room {g.room}</b>{' '}
+                    <b>Room {g.room}</b>
+                    {g.name && <> · {g.name}</>}{' '}
                     <span className="meta">
                       {g.user_id}, since {timeOf(g.issued_at)}. {consentText(g.consent)} {robotText(g)}
                     </span>
@@ -130,10 +150,15 @@ export default function Reception() {
               ))}
             </ul>
           )}
-          <p className="meta">
-            Guests and cards live in the server's memory only. Restarting the server checks everyone out and voids
-            all cards.
-          </p>
+          {storage === 'mongodb' && (
+            <p className="meta">Guests, cards and face templates are kept in MongoDB until checkout. No photos are stored.</p>
+          )}
+          {storage === 'memory' && (
+            <p className="meta">
+              Guests and cards live in the server's memory only. Restarting the server checks everyone out and voids
+              all cards. Set MONGODB_CONNECTION_URL to keep them.
+            </p>
+          )}
         </section>
       </main>
     </>
@@ -157,6 +182,7 @@ function RoomCard({ guest }: { guest: Guest }) {
       <div className="keycard__text">
         <span className="keycard__hotel">Room card</span>
         <span className="keycard__room">{guest.room}</span>
+        {guest.name && <span className="keycard__name">{guest.name}</span>}
         <span className="keycard__id">{guest.user_id}</span>
       </div>
       <img className="keycard__qr" src={guest.qr} alt={`QR code for room ${guest.room}`} />
