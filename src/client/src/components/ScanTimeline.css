@@ -1,0 +1,71 @@
+.timeline {
+  --scan: var(--brass);
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.timeline--ready {
+  --scan: var(--mist);
+}
+
+.timeline--accepted {
+  --scan: var(--ok);
+}
+
+.timeline--rejected {
+  --scan: var(--err);
+}
+
+.timeline__track {
+  position: relative;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+/* Full-width box slid in from the left; only its right edge shows, as the playhead line. */
+.timeline__playhead {
+  position: absolute;
+  inset: 0;
+  border-right: 2px solid var(--scan);
+  transition: border-color 300ms ease;
+}
+
+.timeline__tick {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  width: 4px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--ok);
+  transform-origin: bottom;
+}
+
+.timeline__tick--miss {
+  background: var(--err);
+}
+
+.timeline__labels {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 1rem;
+}
+
+.timeline__label {
+  color: var(--scan);
+  font-weight: 600;
+  transition: color 300ms ease;
+}
+
+.timeline__percent {
+  display: inline-block;
+  min-width: 3ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
