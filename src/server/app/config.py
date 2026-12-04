@@ -33,6 +33,11 @@ SFACE_MODEL = MODELS_DIR / os.environ.get("SFACE_MODEL", "face_recognition_sface
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
+# Guest storage (app/database). With a URL, guests, room cards and face templates survive
+# server restarts; without one they live in server memory only.
+MONGODB_URL = os.environ.get("MONGODB_CONNECTION_URL", "")
+MONGODB_DATABASE = os.environ.get("MONGODB_DATABASE", "apertus_identity")
+
 # Live face check: the guest looks straight, turns their head left and right in a random
 # order, then looks straight again, all within VERIFY_TIMEOUT seconds. Accepted when the
 # challenge is done and VERIFY_MIN_RATIO of at least VERIFY_MIN_FRAMES straight-ahead

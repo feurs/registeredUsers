@@ -4,9 +4,9 @@ The QR text is readable but cannot be edited or forged:
 
     RV1;uid=g_3fa9c2d1;room=214;iat=1764851400;sig=<HMAC-SHA256, 16 bytes, base64url>
 
-The signing key is random per server start (override with CARD_SECRET), so cards
-stop working when the server restarts. That matches the guest list, which also
-lives only in memory.
+Signing key: CARD_SECRET if set; otherwise the key stored in MongoDB (see app/database),
+so cards keep working across restarts; without a database, a random key per server start
+(cards stop working on restart, matching the in-memory guest list).
 """
 
 import base64
@@ -20,8 +20,17 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from . import config  # noqa: F401  (loads .env.local, which may set CARD_SECRET)
+
 PREFIX = "RV1"
-_SECRET = os.environ.get("CARD_SECRET", "").encode() or secrets.token_bytes(32)
+SECRET_FROM_ENV = bool(os.environ.get("CARD_SECRET"))
+_secret = os.environ.get("CARD_SECRET", "").encode() or secrets.token_bytes(32)
+
+
+def use_secret(secret: bytes) -> None:
+    """Sign and check cards with this key from now on (the one kept in the database)."""
+    global _secret
+    _secret = secret
 
 
 class CardError(ValueError):
@@ -36,7 +45,7 @@ class Card:
 
 
 def _sign(body: str) -> str:
-    digest = hmac.new(_SECRET, body.encode(), hashlib.sha256).digest()[:16]
+    digest = hmac.new(_secret, body.encode(), hashlib.sha256).digest()[:16]
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 

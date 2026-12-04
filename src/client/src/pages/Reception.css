@@ -28,6 +28,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.keycard__name {
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
 .keycard__id {
   font-size: 0.9rem;
   opacity: 0.75;

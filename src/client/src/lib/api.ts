@@ -5,6 +5,8 @@ export type Health = {
   face: { detector: string; recognizer: string; opencv: string }
   apertus: boolean
   models: string[]
+  /** Where guests are kept: MongoDB (survives restarts) or server memory. */
+  storage: 'mongodb' | 'memory'
 }
 
 export type FaceResult =
@@ -15,6 +17,8 @@ export type Description = { text: string; model: string; ms: number }
 
 export type Guest = {
   user_id: string
+  /** Not in the QR code, which anyone can read. */
+  name: string
   room: string
   issued_at: string
   /** What the guest agreed to at reception. The robot enrols only these. */
@@ -126,8 +130,8 @@ async function request<T>(path: string, body?: unknown, method = body === undefi
 export const api = {
   health: () => request<Health>('/api/health'),
   embed: (image: string) => request<FaceResult>('/api/face/embed', { image }),
-  issueCard: (room: string, consent: Consent) =>
-    request<Guest>('/api/reception/guests', { room, consent_face: consent.face, consent_voice: consent.voice }),
+  issueCard: (name: string, room: string, consent: Consent) =>
+    request<Guest>('/api/reception/guests', { name, room, consent_face: consent.face, consent_voice: consent.voice }),
   guests: () => request<Guest[]>('/api/reception/guests'),
   checkOut: (userId: string) => request<{ user_id: string }>(`/api/reception/guests/${encodeURIComponent(userId)}`, undefined, 'DELETE'),
   scanCard: (image: string) => request<CardScan>('/api/card/scan', { image }),
