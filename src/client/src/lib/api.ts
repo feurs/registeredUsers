@@ -24,15 +24,28 @@ export type Guest = {
   qr: string
 }
 
+/** Head pose, from the person's point of view. */
+export type Pose = 'straight' | 'left' | 'right' | 'between' | 'none'
+
 export type VerifyStatus = {
   state: 'running' | 'accepted' | 'rejected'
   elapsed: number
+  /** Time limit for the whole check. */
   seconds: number
+  /** Liveness challenge, e.g. straight, left, right, straight; `step` is the current index. */
+  steps: Pose[]
+  step: number
+  /** The guest's own straight-ahead head turn, set by the first step. */
+  baseline: number | null
+  /** How far a turn must go from the baseline (same unit as VerifyFrame.yaw). */
+  turn_needed: number
+  /** Straight-ahead frames with a face, and how many matched the saved face. */
   frames: number
   matches: number
   ratio: number
   min_ratio: number
   min_frames: number
+  liveness?: boolean
   reason?: string
 }
 export type CardScan =
@@ -41,7 +54,15 @@ export type CardScan =
   | { found: true; valid: true; room: string; next: 'enroll'; session: string }
   | { found: true; valid: true; room: string; next: 'verify'; session: string; status: VerifyStatus }
 
-export type VerifyFrame = { face: boolean; faces: number; similarity: number | null; match: boolean; ms: number }
+export type VerifyFrame = {
+  face: boolean
+  faces: number
+  similarity: number | null
+  match: boolean
+  yaw: number | null
+  pose: Pose
+  ms: number
+}
 
 async function request<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
   let res: Response

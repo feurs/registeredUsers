@@ -48,6 +48,10 @@
   background: var(--err);
 }
 
+.timeline__tick--turn {
+  background: var(--brass);
+}
+
 .timeline__labels {
   display: flex;
   justify-content: space-between;

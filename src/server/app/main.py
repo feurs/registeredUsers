@@ -7,8 +7,8 @@
 The React client (src/client) proxies /api/* here in development.
 
 Flow: reception issues a signed room card (QR) -> the guest shows it to the robot's camera
--> first visit: the robot saves their face template; later visits: a 5 s face check
-against that template -> room unlocked.
+-> first visit: the robot saves their face template; later visits: a head-turn liveness
+challenge plus a face check against that template -> room unlocked.
 """
 
 import base64
@@ -161,7 +161,7 @@ def enroll(session_id: str, body: ImageIn):
     return {"room": guest.card.room, "enrolled_at": guest.enrolled_at}
 
 
-# ---------- robot step 2b, later visits: 5 s face check ----------
+# ---------- robot step 2b, later visits: liveness challenge + face check ----------
 
 
 @app.post("/api/verify/{session_id}/frame")
@@ -178,8 +178,9 @@ def verify_frame(session_id: str, body: ImageIn):
     s = scan(body.image)
     similarity = round(cosine(guest.feature, s.feature), 3) if s.found else None
     match = similarity is not None and similarity >= SFACE_THRESHOLD
-    frame = {"face": s.found, "faces": s.faces, "similarity": similarity, "match": match, "ms": s.ms}
-    return {"frame": frame, "status": session.record(match)}
+    pose, status = session.record(s.yaw, match)
+    frame = {"face": s.found, "faces": s.faces, "similarity": similarity, "match": match, "yaw": s.yaw, "pose": pose, "ms": s.ms}
+    return {"frame": frame, "status": status}
 
 
 # ---------- lab: raw face template and Apertus frame description ----------
@@ -190,7 +191,7 @@ def embed(body: ImageIn):
     s = scan(body.image)
     if not s.found:
         return {"face": False, "faces": 0, "ms": s.ms}
-    return {"face": True, "faces": s.faces, "score": s.score, "box": s.box, "feature": [round(float(v), 6) for v in s.feature], "ms": s.ms}
+    return {"face": True, "faces": s.faces, "score": s.score, "box": s.box, "yaw": s.yaw, "feature": [round(float(v), 6) for v in s.feature], "ms": s.ms}
 
 
 @app.post("/api/describe")

@@ -178,3 +178,104 @@
   background: var(--err);
   color: var(--night);
 }
+
+/* Liveness challenge */
+.challenge__now {
+  font-size: clamp(1.5rem, 2.6vw, 2.1rem);
+  font-weight: 650;
+}
+
+.challenge {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.challenge__step {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 2px solid var(--line);
+  color: var(--mist);
+  font-weight: 600;
+}
+
+.challenge__step--current {
+  border-color: var(--brass);
+  color: var(--text);
+}
+
+.challenge__step--done {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: var(--night);
+}
+
+/* Live head-turn meter */
+.meter {
+  display: grid;
+  gap: 6px;
+  max-width: 420px;
+}
+
+.meter__track {
+  position: relative;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.meter__zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--panel-2);
+  transition: background-color 150ms ease;
+}
+
+.meter__zone--left {
+  left: 0;
+}
+
+.meter__zone--right {
+  right: 0;
+}
+
+.meter__zone--target {
+  background: color-mix(in srgb, var(--brass) 45%, var(--panel));
+}
+
+.meter__zone--reached {
+  background: var(--ok);
+}
+
+.meter__center {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--line);
+}
+
+.meter__dot {
+  position: absolute;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 0 0 3px var(--night);
+}
+
+.meter__labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.85rem;
+  color: var(--mist);
+}

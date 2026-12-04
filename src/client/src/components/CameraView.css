@@ -88,6 +88,14 @@
   stroke-width: 5;
 }
 
+.camera__arrow {
+  fill: none;
+  stroke: var(--brass);
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .camera__flash {
   fill: #fff;
 }

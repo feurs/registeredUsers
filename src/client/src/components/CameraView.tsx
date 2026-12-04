@@ -13,6 +13,10 @@ type Props = {
   seconds?: number
   /** face: oval guide. card: square frame with a moving scan line, for the room card's QR code. */
   guide?: 'face' | 'card'
+  /** 0..1 while scanning: the oval draws this much instead of filling over `seconds`. */
+  progress?: number
+  /** Arrows asking the person to turn their head (their own left or right). */
+  direction?: 'left' | 'right' | null
 }
 
 // The SVG shares the camera's 4:3 box, so 400 × 300 units map 1:1 without distortion.
@@ -34,7 +38,16 @@ const CORNERS = [
 ].join(' ')
 
 /** Mirrored camera preview with an oval face guide that doubles as the scan progress. */
-export default function CameraView({ videoRef, active, error, state = 'idle', seconds = 5, guide = 'face' }: Props) {
+export default function CameraView({
+  videoRef,
+  active,
+  error,
+  state = 'idle',
+  seconds = 5,
+  guide = 'face',
+  progress,
+  direction = null,
+}: Props) {
   const maskId = `oval-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   const focused = state !== 'idle'
 
@@ -125,10 +138,35 @@ export default function CameraView({ videoRef, active, error, state = 'idle', se
               ry={RX}
               transform={`rotate(-90 ${CX} ${CY})`}
               initial={{ pathLength: 0 }}
-              animate={{ pathLength: state === 'idle' ? 0 : 1, opacity: state === 'idle' ? 0 : 1 }}
-              transition={state === 'scanning' ? { pathLength: { duration: seconds, ease: 'linear' } } : { duration: 0.3 }}
+              animate={{
+                pathLength: state === 'idle' ? 0 : state === 'scanning' && progress !== undefined ? Math.max(progress, 0.02) : 1,
+                opacity: state === 'idle' ? 0 : 1,
+              }}
+              transition={
+                state !== 'scanning'
+                  ? { duration: 0.3 }
+                  : progress !== undefined
+                    ? { pathLength: { type: 'spring', stiffness: 120, damping: 20 } }
+                    : { pathLength: { duration: seconds, ease: 'linear' } }
+              }
             />
           </motion.g>
+
+          {/* The preview is mirrored, so the person's left is on the screen's left. */}
+          {direction && (
+            <motion.path
+              key={direction}
+              className="camera__arrow"
+              d={
+                direction === 'left'
+                  ? `M${CX - RX - 22} ${CY - 22} l-20 22 l20 22 M${CX - RX - 46} ${CY - 22} l-20 22 l20 22`
+                  : `M${CX + RX + 22} ${CY - 22} l20 22 l-20 22 M${CX + RX + 46} ${CY - 22} l20 22 l-20 22`
+              }
+              initial={{ opacity: 0, x: 0 }}
+              animate={{ opacity: 1, x: direction === 'left' ? [0, -10, 0] : [0, 10, 0] }}
+              transition={{ opacity: { duration: 0.2 }, x: { duration: 0.9, repeat: Infinity, ease: 'easeInOut' } }}
+            />
+          )}
 
           {(state === 'passed' || state === 'failed') && (
             <motion.g

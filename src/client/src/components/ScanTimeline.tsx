@@ -16,10 +16,16 @@ type Props = {
 
 const LABEL = { running: 'Checking your face', accepted: 'Face check passed', rejected: 'Face check failed' }
 
-/** Playhead over the check window with one tick per frame, at the moment it arrived. */
+/** Playhead with one tick per frame, at the moment it arrived.
+ *  While running, the bar spans the time limit. When the check ends (usually well before
+ *  the limit), the bar fills and the ticks spread out over the time it actually took.
+ *  Green / red: straight-ahead frame that matched / did not. Brass: head turned. */
 export default function ScanTimeline({ status, frames, run }: Props) {
   const state = status?.state ?? 'ready'
-  const windowMs = (status?.seconds ?? 5) * 1000
+  const running = status?.state === 'running'
+  const lastT = frames.length ? frames[frames.length - 1].t : 0
+  const windowMs = running || !lastT ? (status?.seconds ?? 5) * 1000 : lastT
+  const at = (t: number) => `${Math.min(t / windowMs, 1) * 100}%`
   return (
     <div className={`timeline timeline--${state}`}>
       <div className="timeline__track">
@@ -28,24 +34,33 @@ export default function ScanTimeline({ status, frames, run }: Props) {
             key={run}
             className="timeline__playhead"
             initial={{ x: '-100%' }}
-            animate={{ x: '0%' }}
-            transition={{ duration: status.seconds, ease: 'linear' }}
+            // When done, finish quickly. The target must differ from the running one ('0%'),
+            // otherwise Motion keeps the slow running animation instead of starting a new one.
+            animate={{ x: running ? '0%' : '-0.01%' }}
+            transition={running ? { duration: status.seconds, ease: 'linear' } : { duration: 0.5, ease: 'easeOut' }}
           />
         )}
         {frames.map((f, i) => (
           <motion.span
             key={`${run}-${i}`}
-            className={f.match ? 'timeline__tick' : 'timeline__tick timeline__tick--miss'}
-            style={{ left: `${Math.min(f.t / windowMs, 1) * 100}%` }}
-            initial={{ scaleY: 0 }}
-            animate={{ scaleY: 1 }}
-            transition={{ duration: 0.18, ease: 'easeOut' }}
-            title={f.face ? `similarity ${f.similarity}` : 'no face'}
+            className={
+              f.face && f.pose !== 'straight'
+                ? 'timeline__tick timeline__tick--turn'
+                : f.match
+                  ? 'timeline__tick'
+                  : 'timeline__tick timeline__tick--miss'
+            }
+            initial={{ scaleY: 0, left: at(f.t) }}
+            animate={{ scaleY: 1, left: at(f.t) }}
+            transition={{ scaleY: { duration: 0.18, ease: 'easeOut' }, left: { duration: 0.5, ease: 'easeOut' } }}
+            title={f.face ? `${f.pose}, turn ${f.yaw}, similarity ${f.similarity}` : 'no face'}
           />
         ))}
       </div>
       <div className="timeline__labels">
-        <span className="timeline__label">{status ? LABEL[status.state] : 'Ready'}</span>
+        <span className="timeline__label">
+          {!status ? 'Ready' : status.liveness === false ? 'Liveness check failed' : LABEL[status.state]}
+        </span>
         {status && (
           <span>
             <Percent value={status.ratio * 100} /> match

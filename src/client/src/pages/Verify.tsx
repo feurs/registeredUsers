@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { motion } from 'motion/react'
 import { Link } from 'react-router'
 import PageHeader from '../components/PageHeader'
 import CameraView, { type ScanState } from '../components/CameraView'
 import ScanTimeline, { type TimedFrame } from '../components/ScanTimeline'
 import { useCamera } from '../hooks/useCamera'
-import { api, type VerifyStatus } from '../lib/api'
+import { api, type Pose, type VerifyStatus } from '../lib/api'
 import './Station.css'
 
 /** Pause between card scans (~4 per second) and between face frames (~5 per second). */
@@ -156,6 +157,8 @@ export default function Verify() {
             guide={phase.kind === 'card' || phase.kind === 'cardOk' ? 'card' : 'face'}
             state={scanState(phase)}
             seconds={status?.seconds}
+            progress={phase.kind === 'running' ? phase.status.step / phase.status.steps.length : undefined}
+            direction={phase.kind === 'running' ? turnOf(phase.status) : null}
           />
           {showTimeline && <ScanTimeline status={phase.kind === 'ready' ? null : status} frames={frames} run={run} />}
         </div>
@@ -205,6 +208,10 @@ export default function Verify() {
           {phase.kind === 'ready' && (
             <div className="station__form">
               <p className="station__lead">Card for room {phase.room} accepted. Lower the card and look at the camera.</p>
+              <p className="meta">
+                I'll ask you to turn your head once each way. A photo or a screen can't do that, so it shows you're
+                really here.
+              </p>
               <div className="station__actions">
                 <button type="button" className="btn btn--primary btn--large" onClick={startFaceCheck} disabled={!camera.active}>
                   Start face check
@@ -213,14 +220,7 @@ export default function Verify() {
             </div>
           )}
 
-          {phase.kind === 'running' && (
-            <div className="station__form" role="status">
-              <p className="station__lead">Keep looking at the camera…</p>
-              <p className="meta">
-                Hold still for {phase.status.seconds} seconds. Each mark under the camera is one checked frame.
-              </p>
-            </div>
-          )}
+          {phase.kind === 'running' && <Challenge status={phase.status} latest={frames[frames.length - 1]} />}
 
           {phase.kind === 'done' && <Result room={phase.room} status={phase.status} onRetry={restart} />}
 
@@ -275,9 +275,12 @@ function Result({ room, status, onRetry }: { room: string; status: VerifyStatus;
   const passed = status.state === 'accepted'
   return (
     <div className={passed ? 'outcome outcome--ok' : 'outcome outcome--err'} role="status">
-      <h2 className="outcome__title">{passed ? `Room ${room} is unlocked` : 'Face check failed'}</h2>
+      <h2 className="outcome__title">
+        {passed ? `Room ${room} is unlocked` : status.liveness === false ? 'Liveness check failed' : 'Face check failed'}
+      </h2>
       <p>
-        Card and face: {status.matches} of {status.frames} frames matched ({percent(status.ratio)}).
+        {status.liveness ? 'Head turns done. ' : ''}
+        {status.matches} of {status.frames} straight-ahead frames matched your face ({percent(status.ratio)}).
         {!passed && status.reason && ` ${status.reason}`}
       </p>
       <div className="station__actions">
@@ -290,6 +293,82 @@ function Result({ room, status, onRetry }: { room: string; status: VerifyStatus;
             Scan card again
           </button>
         )}
+      </div>
+    </div>
+  )
+}
+
+const STEP_LABEL: Record<Pose, string> = { straight: 'Straight', left: 'Left', right: 'Right', between: '', none: '' }
+
+function turnOf(status: VerifyStatus): 'left' | 'right' | null {
+  const pose = status.steps[status.step]
+  return pose === 'left' || pose === 'right' ? pose : null
+}
+
+function instruction(status: VerifyStatus): string {
+  const pose = status.steps[status.step]
+  if (pose === 'left' || pose === 'right') return `Slowly turn your head to your ${pose}`
+  return status.step === 0 ? 'Look straight at the camera' : 'Now look straight at the camera again'
+}
+
+/** Current liveness instruction plus the whole challenge as a row of steps. */
+function Challenge({ status, latest }: { status: VerifyStatus; latest?: TimedFrame }) {
+  return (
+    <div className="station__form" role="status" aria-live="polite">
+      <p className="station__lead challenge__now">{instruction(status)}</p>
+      <ol className="challenge" aria-label="Liveness steps">
+        {status.steps.map((pose, i) => (
+          <li
+            key={i}
+            className={i < status.step ? 'challenge__step challenge__step--done' : i === status.step ? 'challenge__step challenge__step--current' : 'challenge__step'}
+          >
+            {i < status.step ? '✓ ' : ''}
+            {STEP_LABEL[pose]}
+          </li>
+        ))}
+      </ol>
+      <TurnMeter status={status} latest={latest} />
+      <p className="meta">
+        The order of left and right is random each time. Time limit {status.seconds} seconds.
+      </p>
+    </div>
+  )
+}
+
+const METER_RANGE = 0.6 // head turn shown from -0.6 to +0.6
+
+/** Live head turn relative to the guest's own straight-ahead position. Mirrored like the
+ *  camera preview: turning to your left moves the dot left. The target zone lights up. */
+function TurnMeter({ status, latest }: { status: VerifyStatus; latest?: TimedFrame }) {
+  const expected = status.steps[status.step]
+  const turn = latest?.yaw == null ? null : latest.yaw - (status.baseline ?? 0)
+  const clamp = (v: number) => Math.max(-METER_RANGE, Math.min(METER_RANGE, v))
+  const pct = (v: number) => 50 - (clamp(v) / METER_RANGE) * 50
+  const zone = 50 - (status.turn_needed / METER_RANGE) * 50 // width of each outer zone, in %
+  const zoneClass = (side: 'left' | 'right') =>
+    [
+      'meter__zone',
+      `meter__zone--${side}`,
+      expected === side && 'meter__zone--target',
+      expected === side && latest?.pose === side && 'meter__zone--reached',
+    ]
+      .filter(Boolean)
+      .join(' ')
+  return (
+    <div className="meter" aria-hidden="true">
+      <div className="meter__track">
+        <div className={zoneClass('left')} style={{ width: `${zone}%` }} />
+        <div className={zoneClass('right')} style={{ width: `${zone}%` }} />
+        <div className="meter__center" />
+        <motion.div
+          className="meter__dot"
+          animate={{ left: `${pct(turn ?? 0)}%`, opacity: turn === null ? 0.3 : 1 }}
+          transition={{ type: 'spring', stiffness: 300, damping: 30 }}
+        />
+      </div>
+      <div className="meter__labels">
+        <span>Your left</span>
+        <span>Your right</span>
       </div>
     </div>
   )

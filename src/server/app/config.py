@@ -33,8 +33,17 @@ SFACE_MODEL = MODELS_DIR / os.environ.get("SFACE_MODEL", "face_recognition_sface
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
-# Live verification: compare frames for VERIFY_SECONDS; accept when at least
-# VERIFY_MIN_FRAMES arrived and VERIFY_MIN_RATIO of them matched the room's template.
-VERIFY_SECONDS = float(os.environ.get("VERIFY_SECONDS", 5))
+# Live face check: the guest looks straight, turns their head left and right in a random
+# order, then looks straight again, all within VERIFY_TIMEOUT seconds. Accepted when the
+# challenge is done and VERIFY_MIN_RATIO of at least VERIFY_MIN_FRAMES straight-ahead
+# frames matched the saved template.
+VERIFY_TIMEOUT = float(os.environ.get("VERIFY_TIMEOUT", 12))
 VERIFY_MIN_RATIO = float(os.environ.get("VERIFY_MIN_RATIO", 0.9))
-VERIFY_MIN_FRAMES = int(os.environ.get("VERIFY_MIN_FRAMES", 10))
+VERIFY_MIN_FRAMES = int(os.environ.get("VERIFY_MIN_FRAMES", 6))
+# Head turn, as the nose's offset from the middle of the eyes in inter-eye distances.
+# About 0 when looking straight; a flat photo stays near its own value however it is tilted.
+# The first straight step accepts up to YAW_FIRST (camera may be off-centre) and sets the
+# guest's baseline; turns and the final straight step are measured from that baseline.
+YAW_FIRST = float(os.environ.get("YAW_FIRST", 0.2))
+YAW_TURNED = float(os.environ.get("YAW_TURNED", 0.25))
+YAW_STRAIGHT = float(os.environ.get("YAW_STRAIGHT", 0.12))
