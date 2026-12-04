@@ -1,0 +1,136 @@
+.home {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: 100dvh;
+}
+
+/* Left half: what the robot is and says. */
+.home__intro {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-items: center;
+  gap: 32px;
+  padding: clamp(24px, 5vw, 72px);
+}
+
+.home__time {
+  margin: 0;
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--mist);
+}
+
+.home__title {
+  margin: 0 0 24px;
+  font-size: clamp(3rem, 7.5vw, 7rem);
+  font-weight: 700;
+  font-variation-settings: "opsz" 96;
+  line-height: 0.92;
+  letter-spacing: -0.035em;
+  max-width: 8ch;
+}
+
+.home__lead {
+  margin: 0;
+  max-width: 26ch;
+  font-size: clamp(1.25rem, 2.2vw, 1.9rem);
+  line-height: 1.3;
+  color: var(--mist);
+}
+
+.home__note {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--mist);
+}
+
+/* Right half: two large touch targets. */
+.home__actions {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 64px;
+  padding: 16px;
+}
+
+.action {
+  display: grid;
+  grid-template-rows: 1fr auto auto;
+  align-items: start;
+  gap: 8px;
+  min-height: 220px;
+  padding: clamp(24px, 3.5vw, 48px);
+  border-radius: var(--radius-lg);
+  border: 2px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  text-decoration: none;
+  transition:
+    transform 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.action:hover {
+  border-color: var(--brass);
+}
+
+.action:active {
+  transform: scale(0.985);
+  background: var(--panel-2);
+}
+
+.action--primary {
+  background: var(--brass);
+  border-color: var(--brass);
+  color: var(--brass-ink);
+}
+
+.action--primary:hover {
+  border-color: var(--brass-hi);
+}
+
+.action--primary:active {
+  background: var(--brass-hi);
+}
+
+.action__icon {
+  width: 56px;
+  height: 56px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.action__label {
+  font-size: clamp(2.2rem, 4.5vw, 4rem);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.action__hint {
+  font-size: clamp(1rem, 1.5vw, 1.25rem);
+  opacity: 0.8;
+}
+
+@media (max-width: 760px) {
+  .home {
+    grid-template-columns: 1fr;
+  }
+
+  .home__intro {
+    gap: 24px;
+    padding: 24px 16px 8px;
+  }
+
+  .home__title {
+    margin-bottom: 12px;
+  }
+
+  .action {
+    min-height: 180px;
+  }
+}

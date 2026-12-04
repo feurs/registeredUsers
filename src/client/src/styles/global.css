@@ -1,0 +1,58 @@
+:root {
+  --night: #121a26;
+  --panel: #1b2533;
+  --panel-2: #243042;
+  --line: #3a4860;
+  --brass: #d4a84b;
+  --brass-hi: #f2d58a;
+  --brass-ink: #1d1708;
+  --text: #ece8df;
+  --mist: #9ba7b8;
+  --ok: #7cc79b;
+  --err: #e58b6b;
+  --sky: #8fb3e0;
+
+  --font: 'Bricolage Grotesque Variable', 'Avenir Next', 'Segoe UI', sans-serif;
+  --radius-lg: 28px;
+  --radius: 14px;
+
+  color-scheme: dark;
+  font-family: var(--font);
+  font-size: 18px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--night);
+  -webkit-font-smoothing: antialiased;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--night);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--brass-hi);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
