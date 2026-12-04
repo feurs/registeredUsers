@@ -9,6 +9,7 @@ import Robot from './pages/Robot'
 import Verify from './pages/Verify'
 import Reception from './pages/Reception'
 import Lab from './pages/Lab'
+import Guests from './pages/Guests'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -20,6 +21,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/verify" element={<Verify />} />
           <Route path="/reception" element={<Reception />} />
           <Route path="/lab" element={<Lab />} />
+          <Route path="/guests" element={<Guests />} />
           <Route path="*" element={<Robot />} />
         </Routes>
       </BrowserRouter>

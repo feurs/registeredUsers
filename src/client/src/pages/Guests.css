@@ -1,0 +1,321 @@
+/* Test guests: add a guest, see their QR at once. */
+
+.guests-page {
+  display: grid;
+  gap: 32px;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 16px clamp(16px, 3vw, 32px) 48px;
+}
+
+.storage {
+  margin-left: auto;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--panel);
+  font-size: 0.9rem;
+  color: var(--mist);
+}
+
+.storage--mongodb {
+  color: var(--ok);
+}
+
+.storage--memory {
+  color: var(--err);
+}
+
+/* ---------- form ---------- */
+
+.newguest {
+  display: grid;
+  gap: 20px;
+  padding: clamp(20px, 3vw, 32px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+}
+
+.newguest h2 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.newguest__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.tfield {
+  display: grid;
+  gap: 6px;
+  font-size: 0.9rem;
+  color: var(--mist);
+}
+
+.tfield--grow {
+  flex: 1 1 280px;
+}
+
+.tfield input {
+  min-height: 56px;
+  min-width: 140px;
+  padding: 0 16px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--night);
+  color: var(--text);
+  font-size: 1.25rem;
+}
+
+.tfield input:focus {
+  outline: none;
+  border-color: var(--brass);
+}
+
+.types {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.types legend,
+.consents legend {
+  margin-bottom: 10px;
+  padding: 0;
+  font-size: 0.9rem;
+  color: var(--mist);
+}
+
+.type {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas: 'icon title' 'icon hint';
+  column-gap: 12px;
+  align-items: center;
+  padding: 16px 18px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--night);
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.type:hover {
+  border-color: var(--brass);
+}
+
+.type--on {
+  border-color: var(--brass);
+  background: rgb(212 168 75 / 0.12);
+}
+
+.type input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.type:has(input:focus-visible) {
+  outline: 3px solid var(--brass-hi);
+  outline-offset: 3px;
+}
+
+.type__badge {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-weight: 800;
+  color: var(--brass-hi);
+}
+
+.type__icon {
+  grid-area: icon;
+  font-size: 2rem;
+}
+
+.type__title {
+  grid-area: title;
+  font-weight: 700;
+  font-size: 1.1rem;
+}
+
+.type__hint {
+  grid-area: hint;
+  font-size: 0.85rem;
+  color: var(--mist);
+}
+
+.consents {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.check--off {
+  opacity: 0.5;
+}
+
+.newguest__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+/* ---------- guest cards ---------- */
+
+.guestgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.gcard {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+}
+
+.gcard--fresh {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 3px rgb(124 199 155 / 0.25);
+}
+
+.gcard__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gcard__room {
+  font-weight: 700;
+  font-size: 1.1rem;
+}
+
+.gbadge {
+  white-space: nowrap;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--night);
+}
+
+.gbadge--A {
+  background: var(--brass);
+}
+
+.gbadge--B {
+  background: var(--sky);
+}
+
+.gbadge--C {
+  background: var(--ok);
+}
+
+.gcard__qr {
+  display: block;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: #fff;
+  cursor: zoom-in;
+}
+
+.gcard__qr img {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+}
+
+.gcard__name {
+  margin: 0;
+  font-weight: 600;
+}
+
+.gcard__status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gcard__status li {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--night);
+  font-size: 0.8rem;
+  color: var(--mist);
+}
+
+.gcard__status li.on {
+  background: rgb(124 199 155 / 0.18);
+  color: var(--ok);
+}
+
+.gcard__status li.na {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.gcard__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.gcard__actions .btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 0.95rem;
+}
+
+.btn--danger:hover:not(:disabled) {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+/* QR full screen, to show to a camera. */
+.bigqr {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: #fff;
+  color: #111;
+  cursor: zoom-out;
+}
+
+.bigqr img {
+  width: min(80vh, 90vw);
+  image-rendering: pixelated;
+}
+
+@media (max-width: 760px) {
+  .types {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,182 @@
+{
+  "check_in": [
+    [
+      "I would like to check in, please.",
+      "en"
+    ],
+    [
+      "Check in.",
+      "en"
+    ],
+    [
+      "Yes, please.",
+      "en"
+    ],
+    [
+      "Yes.",
+      "en"
+    ],
+    [
+      "Sure, let's do it.",
+      "en"
+    ],
+    [
+      "Okay.",
+      "en"
+    ],
+    [
+      "Can you register me?",
+      "en"
+    ],
+    [
+      "I want to set up the robot service.",
+      "en"
+    ],
+    [
+      "The receptionist told me to check in with you.",
+      "en"
+    ],
+    [
+      "Let's get started.",
+      "en"
+    ],
+    [
+      "Sign me up.",
+      "en"
+    ],
+    [
+      "Yeah, why not.",
+      "en"
+    ],
+    [
+      "Ich möchte einchecken.",
+      "de"
+    ],
+    [
+      "Einchecken, bitte.",
+      "de"
+    ],
+    [
+      "Ja, gerne.",
+      "de"
+    ],
+    [
+      "Ja.",
+      "de"
+    ],
+    [
+      "Klar, machen wir.",
+      "de"
+    ],
+    [
+      "Okay.",
+      "de"
+    ],
+    [
+      "Können Sie mich registrieren?",
+      "de"
+    ],
+    [
+      "Ich möchte mich anmelden.",
+      "de"
+    ],
+    [
+      "Die Rezeption hat gesagt, ich soll mich bei Ihnen anmelden.",
+      "de"
+    ],
+    [
+      "Los geht's.",
+      "de"
+    ],
+    [
+      "Ja bitte.",
+      "de"
+    ],
+    [
+      "Natürlich.",
+      "de"
+    ]
+  ],
+  "other": [
+    [
+      "When is breakfast?",
+      "en",
+      "checkin_only"
+    ],
+    [
+      "Where is the gym?",
+      "en",
+      "checkin_only"
+    ],
+    [
+      "How do I get to the train station?",
+      "en",
+      "checkin_only"
+    ],
+    [
+      "Wie ist das WLAN-Passwort?",
+      "de",
+      "checkin_only"
+    ],
+    [
+      "Wann gibt es Frühstück?",
+      "de",
+      "checkin_only"
+    ],
+    [
+      "Gibt es hier ein Restaurant?",
+      "de",
+      "checkin_only"
+    ],
+    [
+      "I need to talk to a person.",
+      "en",
+      "call_staff"
+    ],
+    [
+      "There is water on the floor in my room.",
+      "en",
+      "call_staff"
+    ],
+    [
+      "Ich brauche Hilfe vom Personal.",
+      "de",
+      "call_staff"
+    ],
+    [
+      "No, thank you.",
+      "en",
+      "decline"
+    ],
+    [
+      "Not now, maybe later.",
+      "en",
+      "decline"
+    ],
+    [
+      "Nein danke.",
+      "de",
+      "decline"
+    ],
+    [
+      "Jetzt nicht.",
+      "de",
+      "decline"
+    ],
+    [
+      "Hello!",
+      "en",
+      "greet"
+    ],
+    [
+      "Good evening.",
+      "en",
+      "greet"
+    ],
+    [
+      "Guten Abend!",
+      "de",
+      "greet"
+    ]
+  ]
+}
