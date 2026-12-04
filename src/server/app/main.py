@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from . import apertus, cards, config
+from . import apertus, cards, config, tts
 from .face import SFACE_THRESHOLD, FaceEngine, FaceScan, cosine, decode_data_url
 from .guests import EnrollSession, Guest, GuestStore, SessionStore, VerifySession
 
@@ -28,6 +28,7 @@ IMAGE_URL = re.compile(r"^data:image/(jpeg|png|webp);base64,")
 ROOM = r"^[A-Za-z0-9-]{1,10}$"
 
 app = FastAPI(title="Apertus Identity Check API")
+app.include_router(tts.router)  # /api/tts, /tts test page
 face = FaceEngine(config.YUNET_MODEL, config.SFACE_MODEL)
 guests = GuestStore()
 sessions = SessionStore()

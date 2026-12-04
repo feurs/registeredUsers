@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Piper TTS test</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.45; }
+      body { max-width: 720px; margin: 0 auto; padding: 24px 16px; }
+      h1 { font-size: 1.4rem; margin: 0 0 4px; }
+      p { margin: 0 0 16px; opacity: 0.75; }
+      textarea { width: 100%; min-height: 90px; font: inherit; padding: 8px; box-sizing: border-box; }
+      .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0; }
+      button { font: inherit; padding: 8px 16px; cursor: pointer; }
+      .samples button { padding: 4px 10px; font-size: 0.9rem; }
+      audio { width: 100%; margin-top: 8px; }
+      #log { font-family: ui-monospace, monospace; font-size: 0.85rem; white-space: pre-wrap; opacity: 0.8; }
+      .err { color: #d0473a; }
+    </style>
+  </head>
+  <body>
+    <h1>Piper text to speech</h1>
+    <p>Runs on this machine. Voices: <span id="voices">loading…</span></p>
+
+    <textarea id="text" maxlength="400">Good evening. Please hold your room card up to the camera.</textarea>
+
+    <div class="row">
+      <label>Language
+        <select id="lang">
+          <option value="en">English</option>
+          <option value="de">German</option>
+        </select>
+      </label>
+      <label>Speed <input id="speed" type="range" min="0.5" max="2" step="0.1" value="1" /> <span id="speedValue">1.0</span></label>
+      <button id="speak">Speak</button>
+    </div>
+
+    <div class="row samples" id="samples"></div>
+    <audio id="audio" controls></audio>
+    <div id="log"></div>
+
+    <script>
+      const SAMPLES = {
+        en: [
+          'Good evening. Please hold your room card up to the camera.',
+          'Thank you. Now slowly turn your head to your left.',
+          'Room 214 is unlocked. Have a pleasant evening.',
+        ],
+        de: [
+          'Guten Abend. Bitte halten Sie Ihre Zimmerkarte vor die Kamera.',
+          'Danke. Drehen Sie jetzt bitte langsam den Kopf nach links.',
+          'Zimmer 214 ist entsperrt. Einen schönen Abend.',
+        ],
+      }
+      const $ = (id) => document.getElementById(id)
+      const log = (line, cls) => {
+        const div = document.createElement('div')
+        if (cls) div.className = cls
+        div.textContent = line
+        $('log').prepend(div)
+      }
+
+      fetch('/api/tts/voices')
+        .then((r) => r.json())
+        .then((list) => {
+          $('voices').textContent = list.map((v) => `${v.lang}: ${v.voice}${v.available ? '' : ' (missing)'}`).join(', ')
+        })
+        .catch((e) => ($('voices').textContent = e.message))
+
+      function renderSamples() {
+        $('samples').replaceChildren(
+          ...SAMPLES[$('lang').value].map((text) => {
+            const b = document.createElement('button')
+            b.textContent = text.length > 34 ? text.slice(0, 32) + '…' : text
+            b.title = text
+            b.onclick = () => { $('text').value = text; speak() }
+            return b
+          }),
+        )
+      }
+      $('lang').onchange = () => { $('text').value = SAMPLES[$('lang').value][0]; renderSamples() }
+      $('speed').oninput = () => ($('speedValue').textContent = Number($('speed').value).toFixed(1))
+      $('speak').onclick = () => speak()
+      renderSamples()
+
+      async function speak() {
+        const body = { text: $('text').value, lang: $('lang').value, speed: Number($('speed').value) }
+        const started = performance.now()
+        try {
+          const res = await fetch('/api/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+          if (!res.ok) throw new Error((await res.json()).detail ?? res.statusText)
+          const blob = await res.blob()
+          $('audio').src = URL.createObjectURL(blob)
+          await $('audio').play().catch(() => {})
+          const total = Math.round(performance.now() - started)
+          log(`${body.lang} ×${body.speed}: synth ${res.headers.get('X-TTS-Ms')} ms${res.headers.get('X-TTS-Cached') === 'true' ? ' (cached)' : ''}, total ${total} ms, ${(blob.size / 1024).toFixed(0)} KB`)
+        } catch (e) {
+          log(e.message, 'err')
+        }
+      }
+    </script>
+  </body>
+</html>
