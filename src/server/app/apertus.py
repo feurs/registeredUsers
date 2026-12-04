@@ -19,13 +19,18 @@ def configured() -> bool:
 
 
 def chat(model: str, content: list | str, max_tokens: int = 200) -> dict:
+    return complete(model, [{"role": "user", "content": content}], max_tokens)
+
+
+def complete(model: str, messages: list[dict], max_tokens: int = 200, temperature: float = 0) -> dict:
+    """One chat completion over a full message list (system / user / assistant)."""
     if not configured():
         raise ApertusError("Apertus is not configured: set LLM_BASE_URL and LLM_API_KEY in .env.local", 503)
     body = json.dumps({
         "model": model if model in config.APERTUS_MODELS else config.APERTUS_MODELS[0],
-        "temperature": 0,
+        "temperature": temperature,
         "max_tokens": max_tokens,
-        "messages": [{"role": "user", "content": content}],
+        "messages": messages,
     }).encode()
     req = urllib.request.Request(
         f"{config.LLM_BASE_URL}/chat/completions",

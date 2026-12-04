@@ -1,0 +1,84 @@
+.robot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transition: opacity 600ms ease;
+}
+
+.robot--sleep {
+  opacity: 0.65;
+}
+
+.robot__head,
+.robot__body {
+  fill: var(--panel-2);
+  stroke: var(--brass);
+  stroke-width: 4;
+}
+
+.robot__neck {
+  fill: var(--line);
+}
+
+.robot__screen {
+  fill: var(--night);
+}
+
+.robot__line {
+  stroke: var(--brass);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.robot__bulb,
+.robot__chest {
+  fill: var(--brass-hi);
+}
+
+.robot--sleep .robot__chest {
+  fill: var(--line);
+}
+
+.robot__ear {
+  fill: var(--brass);
+  transition: opacity 80ms linear;
+}
+
+.robot__wave {
+  fill: none;
+  stroke: var(--sky);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.robot__eye {
+  fill: var(--text);
+}
+
+.robot__pupil {
+  fill: var(--night);
+}
+
+.robot__lid,
+.robot__mouth {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.robot__mouth-open {
+  fill: var(--text);
+}
+
+.robot__cheek {
+  fill: var(--brass);
+  opacity: 0.35;
+}
+
+.robot__z {
+  fill: var(--mist);
+  font-size: 34px;
+  font-weight: 700;
+}

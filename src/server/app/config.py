@@ -54,3 +54,11 @@ TTS_VOICES = {
     "de": MODELS_DIR / os.environ.get("TTS_VOICE_DE", "de_DE-thorsten-medium.onnx"),
 }
 TTS_MAX_CHARS = 400
+
+# Robot screen: the robot wakes up when a face at least this wide (share of the frame width)
+# is in view. About 0.10 is 1.2-1.5 m from a laptop webcam; raise it if passers-by wake it.
+PRESENCE_MIN_FACE = float(os.environ.get("PRESENCE_MIN_FACE", 0.10))
+# Model for the robot's small talk. 8B answers in well under a second.
+ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "apertus-v1-5-8b")
+# The guard agent can run on a different model (e.g. 70B) if 8B misses too many attacks.
+GUARD_MODEL = os.environ.get("GUARD_MODEL", ROBOT_MODEL)
