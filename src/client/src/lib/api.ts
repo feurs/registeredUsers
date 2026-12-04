@@ -13,13 +13,29 @@ export type FaceResult =
 
 export type Description = { text: string; model: string; ms: number }
 
-async function request<T>(path: string, body?: unknown): Promise<T> {
+export type Guest = { room: string; checked_in_at: string }
+export type CheckInResult = Guest & { detection_score: number }
+
+export type VerifyStatus = {
+  state: 'running' | 'accepted' | 'rejected'
+  elapsed: number
+  seconds: number
+  frames: number
+  matches: number
+  ratio: number
+  min_ratio: number
+  min_frames: number
+  reason?: string
+}
+export type VerifyFrame = { face: boolean; faces: number; similarity: number | null; match: boolean; ms: number }
+
+async function request<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
   let res: Response
   try {
-    res = await fetch(path, body === undefined ? undefined : {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+    res = await fetch(path, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
     throw new Error('Backend not reachable')
@@ -36,5 +52,11 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 export const api = {
   health: () => request<Health>('/api/health'),
   embed: (image: string) => request<FaceResult>('/api/face/embed', { image }),
+  checkIn: (image: string, room: string) => request<CheckInResult>('/api/check-in', { image, room }),
+  guests: () => request<Guest[]>('/api/guests'),
+  checkOut: (room: string) => request<{ room: string }>(`/api/guests/${encodeURIComponent(room)}`, undefined, 'DELETE'),
+  startVerify: (room: string) => request<{ session: string; room: string; status: VerifyStatus }>('/api/verify', { room }),
+  verifyFrame: (session: string, image: string) =>
+    request<{ frame: VerifyFrame | null; status: VerifyStatus }>(`/api/verify/${session}/frame`, { image }),
   describe: (image: string, prompt: string, model: string) => request<Description>('/api/describe', { image, prompt, model }),
 }

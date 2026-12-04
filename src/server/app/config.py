@@ -32,3 +32,9 @@ YUNET_MODEL = MODELS_DIR / os.environ.get("YUNET_MODEL", "face_detection_yunet_2
 SFACE_MODEL = MODELS_DIR / os.environ.get("SFACE_MODEL", "face_recognition_sface_2021dec_int8.onnx")
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+# Live verification: compare frames for VERIFY_SECONDS; accept when at least
+# VERIFY_MIN_FRAMES arrived and VERIFY_MIN_RATIO of them matched the room's template.
+VERIFY_SECONDS = float(os.environ.get("VERIFY_SECONDS", 5))
+VERIFY_MIN_RATIO = float(os.environ.get("VERIFY_MIN_RATIO", 0.9))
+VERIFY_MIN_FRAMES = int(os.environ.get("VERIFY_MIN_FRAMES", 10))

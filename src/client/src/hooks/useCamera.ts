@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 /** Webcam stream bound to a <video>, plus a frame grabber. Stops the camera on unmount. */
-export function useCamera() {
+export function useCamera({ autoStart = false } = {}) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const mounted = useRef(false)
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.srcObject = stream
@@ -13,12 +14,23 @@ export function useCamera() {
 
   const start = useCallback(async () => {
     try {
-      setStream(await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false }))
+      const s = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false })
+      // The page may have been left while the browser was asking for the camera.
+      if (!mounted.current) return s.getTracks().forEach((t) => t.stop())
+      setStream(s)
       setError(null)
     } catch (e) {
       setError(`Camera not available: ${(e as Error).message}`)
     }
   }, [])
+
+  useEffect(() => {
+    mounted.current = true
+    if (autoStart) start()
+    return () => {
+      mounted.current = false
+    }
+  }, [autoStart, start])
 
   const stop = useCallback(() => setStream(null), [])
 
