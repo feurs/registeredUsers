@@ -69,8 +69,9 @@ used), then the voice embedding needs 1.0 s of voice (`ENROLL_MIN_VOICE_S`; veri
 sample is enough. The words are checked only at verification, on a fresh sentence. Piper, 5 Dec: a check-in sample
 gives 1.4–1.6 s of voice; at verification the same voice scored 0.68–0.77 and another voice 0.12–0.14
 (`VOICE_THRESHOLD` 0.45). Real voices are not measured yet.
-The booking question is picked at random from: last two digits of the phone number, the country the guest
-travelled from, how many people are in the booking, the check-out day (`checkin.py`, fixed text EN/DE, no model).
+The booking question is picked at random from: last two digits of the phone number, or the country the guest
+travelled from (`checkin.ASKED`, fixed text EN/DE, no model). The number of guests and the check-out day are no
+longer asked: a room card alone unlocks questions about the stay, so a found card would give them away (5 Dec).
 Code compares the answer with the booking, loosely about how it is said ("sixty seven", "Deutschland", "Monday the
 7th") and strictly about the fact. Typed short forms count only as the whole answer: country codes ("CH", "DE"),
 weekdays ("Mon", "Mo"); a typed phone number counts if it is the end of the booked one ("079 123 45 67").
@@ -78,37 +79,45 @@ A wrong answer counts as a failed check.
 **Nothing is saved before the end:** the server only holds the face template and the voice embedding in the session.
 `/api/enroll/{id}/complete` checks the type's rule and only then saves both (or nothing). Card possession alone
 starts a check-in: reception has already checked the guest's ID (accepted trade-off).
-The phone, country and number of guests are entered on `/guests` (test guests). The secret word is gone.
+The phone, country and number of guests are entered on `/guests` (test guests); phone and country are required.
+The secret word is gone.
 
-**2. Ask about the stay** ("When do I check out?", "Which room am I in?", "Is breakfast included?"). Answered only
-after code has verified the guest:
-room card → face with a head-turn liveness challenge (every frame must be the guest; a face leaving the camera
+**2. Ask about the stay** ("When do I check out?", "Which room am I in?", "How does the air conditioning work?").
+**Room card only** (team decision, 5 Dec), like Wi-Fi: a valid card of a checked-in guest
+(`POST /api/question/card`) gives a card-level token (fixed 120 s) → the **stay agent** answers from this guest's
+booking and their own room's details only (`room_info`: floor, view, air conditioning, safe, TV…; never the Wi-Fi,
+never phone or country), in one short sentence. Follow-up questions use the token until the guest steps away
+(2 s without a close face), then it is dropped. A guest locked after three failed checks gets no token. A
+card-level token never reactivates a card (`/api/keys/spare` needs the full check below).
+
+**The full check** (card problems: lost, not working, reactivate; see below): room number or card → face with a head-turn liveness challenge (every frame must be the guest; a face leaving the camera
 restarts it) → voice: the guest reads aloud a fresh random sentence shown on the screen ("The golden owl sings
 near the harbour."). Blind guests (type C) hear it from the robot and repeat it from memory, so they get the short
 check-in sentence (5 words, "The golden owl sings tonight."), spoken slower than other lines (Piper speed 0.75), and
 1.0 s of voice is enough (1.5 s for the others). At least 3 of its 4 key words must be in the transcript, also
 inside a word the transcript joined ("kleinzüge" holds "Züge") (so a recording from the lobby does not work).
-Too little voice, or half a sentence (fewer words than its 4 key words), is "please repeat" and uses no try (at most 3 times). During the sentence the microphone waits for 2.2 s of silence, not 1.3 s: guests pause between the words they recall, and a cut-off half sentence used to fail the word check. The staff panel shows how many key words were heard ("wrong, 2 of 4 key words"). Measured with Piper (5 Dec, 5-word sentences): EN 18/20,
+Too little voice, or half a sentence (fewer words than its 4 key words), is "please repeat" and uses no try (at most 3 times).
+A failed try (wrong words, voice not matching, too short) gets a **new sentence** for the next one, made by the server
+and sent back with the result: a misheard word does not fail twice, and a known sentence gives no time to prepare a
+recording. Noise, half a sentence or a gateway error keep the same sentence. During the sentence the microphone waits for 2.2 s of silence, not 1.3 s: guests pause between the words they recall, and a cut-off half sentence used to fail the word check. The staff panel shows how many key words were heard ("wrong, 2 of 4 key words"). Measured with Piper (5 Dec, 5-word sentences): EN 18/20,
 DE 25/30 after replacing often misheard words (Tiger, Eulen, hellen, singen); before, about 16/24. In the same
 clip the voice must also match the template (WeSpeaker, cosine ≥ `VOICE_THRESHOLD`). Type B cannot speak, so
 instead of the voice they type the answer to one booking question (`/api/verify/{id}/question`, `/answer`; one
 try, as in the lost-card flow) →
-`/api/verify/{id}/complete` issues a token (one per check, fixed 120 s) → the **stay agent** answers from this
-guest's booking only, in one short sentence. Follow-up questions use the token until the guest steps away
-(2 s without a close face), then it is dropped. A guest who is not checked in with the robot yet is checked in
-first; one without a face template is sent to reception.
+`/api/verify/{id}/complete` issues a verified token (one per check, fixed 120 s): it reactivates the card and also
+answers questions about the stay.
 
 **Hotel information (script section 14).** Questions anyone may ask ("When is breakfast?", "Is there a gym?")
 are answered at once, with no checks: the **hotel** agent sees only the public hotel facts, never guest data.
 It answers in one sentence ("Certainly. Breakfast is from 06:30…"), then the robot asks "Is there anything else
 I can help you with?". Not in the facts: "I'm sorry, I don't have that information…". "Can I ask some
 questions?" gets "Certainly. What would you like to know?". Questions about the guest's **own** booking
-("When do I check out?", "Which room am I in?") go through the full check (card, face, voice) below; code
+("When do I check out?", "Which room am I in?") need the room card (below); code
 rules and the hotel agent both decide what is personal.
 
 **Wi-Fi (script sections 10-13).** "What's the Wi-Fi password?" → room card only, no face or voice: a valid
-card of a checked-in guest shows network and password on the screen (`POST /api/wifi`, values from
-`WIFI_SSID` / `WIFI_PASSWORD`), cleared after 30 s. A blind guest (type C) is not told the password aloud in
+card of a checked-in guest shows network and password on the screen (`POST /api/wifi`; the card's room's own network and password from `room_info`, else
+`WIFI_SSID` / `WIFI_PASSWORD`), cleared after 30 s. The Wi-Fi never goes to an Apertus agent. A blind guest (type C) is not told the password aloud in
 the lobby; staff help instead.
 
 **Two flows, because doors open only with a card.** (1) **Check-in** ("I want to check in", "please activate my

@@ -100,7 +100,6 @@ type Scene =
   /** Check-in after the face: one booking question (type B, or type A when the voice failed). */
   | { kind: 'questions'; room: string; session: string; consent: Consent }
   | { kind: 'done' }
-  | { kind: 'registered' }
   // asking about the stay: verify first
   | { kind: 'qcard' }
   | { kind: 'qface'; session: string; voiceNeeded: boolean; questionNeeded: boolean; status: VerifyStatus | null }
@@ -755,8 +754,13 @@ export default function Robot() {
         if (r.reason === 'unavailable') {
           say(T().techRetry) // Apertus failed: no try was used
           if (profile === 'C') sayPhrase(T().repeatAfter, phrase, { queue: true })
+        } else if ((r.tries_left ?? 0) > 0 && r.phrase) {
+          // A failed try: the server sent a new sentence for the next one.
+          setScene({ kind: 'qvoice', session, phrase: r.phrase })
+          if (profile === 'C') sayPhrase(T().newSentenceC, r.phrase)
+          else say(T().newSentence)
         } else if ((r.tries_left ?? 0) > 0) {
-          // 'repeat' (noise) and 'incomplete' (half the sentence) use no try
+          // 'repeat' (noise) and 'incomplete' (half the sentence) use no try: the same sentence again
           if (profile === 'C') sayPhrase(r.reason === 'repeat' || r.reason === 'incomplete' ? T().voiceAgainC : T().repeatAfter, phrase)
           else say(r.reason === 'repeat' ? T().didntHear : r.reason === 'incomplete' ? T().voiceWhole : T().voiceRetry)
         }
@@ -843,8 +847,7 @@ export default function Robot() {
 
   const { grab } = camera
   useEffect(() => {
-    if (!awake || (scene.kind !== 'card' && scene.kind !== 'qcard') || !camera.active) return
-    const forQuestion = scene.kind === 'qcard'
+    if (!awake || scene.kind !== 'card' || !camera.active) return
     const startedAt = Date.now()
     let cancelled = false
     let lastBad = ''
@@ -876,7 +879,7 @@ export default function Robot() {
                 sayError(T().maxAttempts)
                 return
               }
-              if (!forQuestion && (r.next === 'verify' || r.next === 'registered')) {
+              if (r.next === 'verify' || r.next === 'registered') {
                 // A check-in with a card that is already checked in: nothing to do, no checks needed
                 // (nothing is granted). A card that does not work is the lost-key flow ("just tell me").
                 pending.current = null
@@ -884,28 +887,6 @@ export default function Robot() {
                 say(T().alreadyActive, { queue: true })
                 return
               }
-              if (r.next === 'verify') {
-                // Face already saved: face with liveness, then the voice reading a fresh sentence
-                // (type B: one booking question). It unlocks the answer to a question about the stay.
-                voiceOk.current = !r.voice_needed
-                lastStep.current = -1
-                setScene({
-                  kind: 'qface',
-                  session: r.session,
-                  voiceNeeded: r.voice_needed,
-                  questionNeeded: r.question_needed,
-                  status: null,
-                })
-                return
-              }
-              if (r.next === 'registered') {
-                // Checked in, but without a face template: nothing to verify against (script 16.3).
-                pending.current = null
-                setScene({ kind: forQuestion ? 'menu' : 'registered' })
-                say(T().registered, { queue: true })
-                return
-              }
-              if (forQuestion) say(T().notCheckedIn, { queue: true }) // not enrolled: check in first
               // The face first, then the voice or a booking question by profile. The server holds
               // face and voice and saves them only when the whole check-in passed (/complete).
               const next = { room: r.room, session: r.session, consent: r.consent }
@@ -934,6 +915,72 @@ export default function Robot() {
       cancelled = true
     }
   }, [awake, scene.kind, camera.active, grab, say, cheer, T]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------- questions about the stay: room card only (team decision, 5 Dec) ----------
+  // A valid card of a checked-in guest gives a card-level token: the stay agent answers from this
+  // guest's booking and room. No face or voice; the token cannot reactivate a card.
+
+  useEffect(() => {
+    if (!awake || scene.kind !== 'qcard' || !camera.active) return
+    const startedAt = Date.now()
+    let cancelled = false
+    let saidBad = false
+    ;(async () => {
+      while (!cancelled) {
+        const started = performance.now()
+        const image = grab()
+        if (image) {
+          try {
+            const my = epoch.current
+            const r = await api.questionCard(image)
+            if (cancelled || my !== epoch.current) return
+            if (r.found && !r.valid && !saidBad) {
+              saidBad = true
+              sayError(T().cardBad)
+            }
+            if (r.found && r.valid) {
+              lastSeen.current = Date.now()
+              setProfile(r.profile)
+              if (r.profile === 'B') setKeyboard(true) // text on screen + keyboard from now on
+              if (r.profile === 'C') setKeyboard(false) // voice only
+              cheer()
+              flashScan()
+              playCue('qr')
+              addTrace('Question', [
+                { agent: 'code: room card', result: r.locked ? 'locked' : 'guest access', ms: 0, fallback: false },
+              ])
+              if (r.locked) {
+                // Three failed checks for this guest: no more automated answers (script 16.1).
+                pending.current = null
+                setScene({ kind: 'menu' })
+                sayError(T().maxAttempts)
+                return
+              }
+              token.current = r.token
+              say(T().cardOk(r.room))
+              const q = pending.current
+              pending.current = null
+              if (q) await askVerified(q.text, true)
+              else setScene({ kind: 'chat' })
+              return
+            }
+          } catch {
+            // Backend hiccup: keep scanning.
+          }
+        }
+        if (Date.now() - startedAt > CARD_TIMEOUT_MS) {
+          pending.current = null
+          setScene({ kind: 'menu' })
+          say(T().cardTimeout)
+          return
+        }
+        await sleep(Math.max(0, CARD_GAP_MS - (performance.now() - started)))
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [awake, scene.kind, camera.active, grab]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- Wi-Fi: room card only (script 10-13) ----------
 
@@ -1228,11 +1275,12 @@ export default function Robot() {
     !busy &&
     !speaker.busy &&
     !['card', 'face', 'qcard', 'qface', 'wcard'].includes(scene.kind)
+  // Not while the Wi-Fi details are shown: `.keyboard-open` collapses the bottom bar, which holds them.
   const keyboardOn =
     awake &&
     keyboard &&
     profile !== 'C' &&
-    !['card', 'face', 'voice', 'qcard', 'qface', 'qvoice', 'wcard'].includes(scene.kind)
+    !['card', 'face', 'voice', 'qcard', 'qface', 'qvoice', 'wcard', 'wifi'].includes(scene.kind)
   const showKey = awake && profile !== 'C' && !['card', 'face', 'voice'].includes(scene.kind)
   // Asking for the room card: a live camera frame shows where to hold the QR code.
   const scanning = awake && ['card', 'qcard', 'wcard'].includes(scene.kind)

@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from typing import Literal
 
-from . import agents, apertus, booking, cards, checkin, config, database, prompts, tts
+from . import agents, apertus, booking, cards, checkin, config, database, prompts, rooms, tts
 from .face import SFACE_THRESHOLD, FaceEngine, FaceScan, cosine, decode_data_url
 from .guests import EnrollSession, Guest, GuestStore, SessionStore, VerifySession
 from . import commands
@@ -50,6 +50,8 @@ db = database.connect()
 if db is not None and not cards.SECRET_FROM_ENV:
     cards.use_secret(database.card_secret(db))
 guests = database.MongoGuestStore(db) if db is not None else GuestStore()
+# Per-room Wi-Fi and details (rooms.py): `room_info` collection, or the seed file in memory.
+room_info = database.MongoRoomStore(db, rooms.load_seed()) if db is not None else rooms.RoomStore()
 STORAGE = "mongodb" if db is not None else "memory"
 sessions = SessionStore()
 
@@ -83,12 +85,28 @@ class IssueIn(RoomIn):
     room_type: str | None = Field(default=None, max_length=60)
     breakfast: bool = True
     # What the robot asks to check it is the booker (checkin.py)
-    phone: str = Field(default="", max_length=30, pattern=r"^[0-9+()\s./-]*$")
-    country: str = Field(default="", max_length=60)
+    # Phone and country are the security questions (checkin.ASKED): both required.
+    phone: str = Field(max_length=30, pattern=r"^[0-9+()\s./-]*$")
+    country: str = Field(min_length=2, max_length=60)
     guests: int = Field(default=1, ge=1, le=10)
     # Consent the receptionist asked for. Opt-in: off unless the guest agreed.
     consent_face: bool = False
     consent_voice: bool = False
+
+    @field_validator("phone")
+    @classmethod
+    def phone_digits(cls, v: str) -> str:
+        if len(re.sub(r"\D", "", v)) < 2:
+            raise ValueError("Phone number needs at least two digits")
+        return v.strip()
+
+    @field_validator("country")
+    @classmethod
+    def tidy_country(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if len(v) < 2:
+            raise ValueError("Country is required")
+        return v
 
     @field_validator("name")
     @classmethod
@@ -304,7 +322,9 @@ def count_failure(session: VerifySession | EnrollSession) -> None:
 @app.post("/api/wifi")
 def wifi(body: ImageIn):
     """Wi-Fi is for registered guests: a valid room card of a checked-in guest shows the network and
-    password on the robot's screen. The card proves guest access, not identity: no face, no voice."""
+    password on the robot's screen. The card proves guest access, not identity: no face, no voice.
+    The password is the card's room's own (room_info), else WIFI_PASSWORD. The room comes from the
+    signed card, never from the client."""
     text = cards.read_qr(image(body.image))
     if not text:
         return {"found": False}
@@ -315,7 +335,8 @@ def wifi(body: ImageIn):
     guest = guests.get(card.user_id)
     if not guest or guest.card != card:
         return {"found": True, "valid": False}
-    return {"found": True, "valid": True, "profile": guest.profile, "ssid": config.WIFI_SSID, "password": config.WIFI_PASSWORD}
+    ssid, password = rooms.wifi(room_info.get(card.room))
+    return {"found": True, "valid": True, "profile": guest.profile, "ssid": ssid, "password": password}
 
 
 # ---------- robot step 2a, first visit: the face with liveness (held until /complete) ----------
@@ -689,19 +710,22 @@ class AskIn(BaseModel):
 
 
 class Grants:
-    """Short-lived proof that code verified a guest (card + face with liveness + voice).
-    Only a token goes to the browser; the guest id never does. In memory, like sessions."""
+    """Short-lived proof of what code checked for a guest. Only a token goes to the browser; the
+    guest id never does. In memory, like sessions. Levels:
+        card      a valid room card of a checked-in guest: questions about the stay (/api/robot/ask)
+        verified  card or room number + face with liveness + voice (or booking question): also
+                  reactivates the card (/api/keys/spare)"""
 
     def __init__(self):
         self._grants: dict[str, dict] = {}
 
-    def issue(self, user_id: str) -> str:
+    def issue(self, user_id: str, level: Literal["card", "verified"] = "verified") -> str:
         token = secrets.token_urlsafe(24)
         now = time.monotonic()
         self._grants = {k: v for k, v in self._grants.items() if v["until"] > now}
         # Fixed lifetime (not extended by use), and the conversation is kept here, not sent by the
         # browser: a client cannot slip fake "robot" turns into the stay agent's prompt.
-        self._grants[token] = {"user": user_id, "until": now + config.GRANT_SECONDS, "history": []}
+        self._grants[token] = {"user": user_id, "level": level, "until": now + config.GRANT_SECONDS, "history": []}
         return token
 
     def get(self, token: str) -> dict | None:
@@ -721,16 +745,27 @@ def verify_session(session_id: str) -> VerifySession:
 
 @app.post("/api/verify/{session_id}/phrase")
 def verify_phrase(session_id: str, body: LangIn):
-    """A fresh sentence for the guest to read aloud (shown on screen; spoken for blind guests).
-    Type C hears it once and repeats it from memory: the short check-in sentence (5 words), not 7."""
+    """A fresh sentence for the guest to read aloud (shown on screen; spoken for blind guests)."""
     session = verify_session(session_id)
-    guest = guests.get(session.user_id)
-    if guest and guest.profile == "C":
-        text, session.voice_words = checkin.short_phrase(body.lang, config.ENROLL_PHRASE_WORDS["C"])
-    else:
-        text, session.voice_words = checkin.read_phrase(body.lang)
     session.voice_lang = body.lang
-    return {"text": text}
+    return {"text": new_sentence(session, guests.get(session.user_id))}
+
+
+def new_sentence(session: VerifySession, guest: Guest | None) -> str:
+    """A sentence for the voice check, never the one before, made here (never by the client); its key
+    words stay in the session. Type C hears it once and repeats it from memory: the short check-in
+    sentence (5 words), not 7. Also called after each failed try (verify_voice): a word the listener
+    keeps mishearing fails again in the same sentence, and a known sentence gives time to prepare a
+    recording or a cloned voice."""
+    for _ in range(5):
+        if guest and guest.profile == "C":
+            text, words = checkin.short_phrase(session.voice_lang, config.ENROLL_PHRASE_WORDS["C"])
+        else:
+            text, words = checkin.read_phrase(session.voice_lang)
+        if words != session.voice_words:
+            break
+    session.voice_words = words
+    return text
 
 
 @app.post("/api/verify/{session_id}/voice")
@@ -784,7 +819,9 @@ def verify_voice(session_id: str, body: HearIn):
     session.voice_tries += 1
     left = 3 - session.voice_tries
     if vp is None:
-        return {"needed": True, "match": False, "reason": "too_short", "tries_left": left, "trace": [t_heard.json()]}
+        # A try was used: the next one gets a new sentence (sent back here, no extra request).
+        fresh = {"phrase": new_sentence(session, guest)} if left > 0 else {}
+        return {"needed": True, "match": False, "reason": "too_short", "tries_left": left, "trace": [t_heard.json()]} | fresh
     sim = round(similarity(guest.voice, vp.embedding), 3)
     session.voice_similarity = sim
     session.voice_ok = session.voice_ok or (phrase_ok and sim >= config.VOICE_THRESHOLD)
@@ -794,7 +831,10 @@ def verify_voice(session_id: str, body: HearIn):
         {"agent": "voice check (WeSpeaker)", "result": f"similarity {sim}", "ms": vp.ms, "fallback": False},
     ]
     reason = None if session.voice_ok else ("wrong_sentence" if not phrase_ok else "voice")
-    return {"needed": True, "match": session.voice_ok, "similarity": sim, "reason": reason, "tries_left": left, "trace": trace}
+    # A failed try: the next one gets a new sentence. Noise, half a sentence or a gateway error
+    # (above) keep the same one: the guest was not really heard and should just say it again.
+    fresh = {"phrase": new_sentence(session, guest)} if not session.voice_ok and left > 0 else {}
+    return {"needed": True, "match": session.voice_ok, "similarity": sim, "reason": reason, "tries_left": left, "trace": trace} | fresh
 
 
 @app.post("/api/verify/{session_id}/complete")
@@ -815,9 +855,33 @@ def verify_complete(session_id: str):
     return {"verified": True, "face": True, "voice": True, "token": grants.issue(session.user_id)}
 
 
+@app.post("/api/question/card")
+def question_card(body: ImageIn):
+    """Questions about the stay: a valid room card of a checked-in guest is enough, like Wi-Fi (team
+    decision, 5 Dec 2026). Gives a card-level token for /api/robot/ask; it cannot reactivate a card.
+    Booking facts the card unlocks are therefore not security questions (checkin.ASKED).
+    A guest locked after three failed checks gets no token (script 16.1)."""
+    text = cards.read_qr(image(body.image))
+    if not text:
+        return {"found": False}
+    try:
+        card = cards.decode(text)
+    except cards.CardError as e:
+        return {"found": True, "valid": False, "reason": str(e)}
+    guest = guests.get(card.user_id)
+    if not guest or guest.card != card:
+        return {"found": True, "valid": False, "reason": "This card is no longer valid. Please see reception."}
+    found = {"found": True, "valid": True, "room": card.room, "profile": guest.profile}
+    if failed_checks(card.user_id) >= config.VERIFY_MAX_FAILS:
+        return found | {"locked": True}
+    return found | {"locked": False, "token": grants.issue(card.user_id, "card")}
+
+
 @app.post("/api/robot/ask")
 def robot_ask(body: AskIn):
-    """A question from a verified guest. The stay agent sees this guest's booking only."""
+    """A question from a guest with a token (room card, or the full check). The stay agent sees this
+    guest's booking and their own
+    room's details only (never the room's Wi-Fi: rooms.facts reads `details` alone)."""
     grant = grants.get(body.token)
     guest = guests.get(grant["user"]) if grant else None
     if not guest:
@@ -829,7 +893,9 @@ def robot_ask(body: AskIn):
         return {"action": "refuse", "flag": guard.result, "trace": [guard.json()]}
     history = grant["history"][-8:] + [{"role": "guest", "text": body.text}]
     try:
-        reply, t = agents.stay(history, booking.facts(guest.card.room, guest.booking), body.lang)
+        room = rooms.facts(room_info.get(guest.card.room))
+        stay_facts = booking.facts(guest.card.room, guest.booking) + (f"\n{room}" if room else "")
+        reply, t = agents.stay(history, stay_facts, body.lang)
     except apertus.ApertusError as e:
         raise HTTPException(e.status, str(e)) from e
     grant["history"] = history + [{"role": "robot", "text": reply}]
@@ -942,7 +1008,8 @@ def spare_key(body: KeyIn):
     """A single-use spare key for a verified guest (mock: the real robot's key dispenser would
     write it). Recorded with the guest; the room comes from the record, never from the client."""
     grant = grants.get(body.token)
-    guest = guests.add_spare_key(grant["user"]) if grant else None
+    # A card-only token (questions) never reactivates a card: face and voice are needed for that.
+    guest = guests.add_spare_key(grant["user"]) if grant and grant["level"] == "verified" else None
     if not guest:
         raise HTTPException(401, "Not verified, or the check expired.")
     return {"issued": True, "room": guest.card.room, "single_use": True, "spare_keys": guest.spare_keys}

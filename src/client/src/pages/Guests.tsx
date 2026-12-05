@@ -180,6 +180,9 @@ export default function Guests() {
                 onChange={(e) => setPhone(e.target.value.replace(/[^0-9+()\s./-]/g, '').slice(0, 30))}
                 placeholder="+41 79 123 45 67"
                 inputMode="tel"
+                required
+                pattern=".*[0-9].*[0-9].*"
+                title="At least two digits"
                 disabled={busy}
               />
             </label>
@@ -189,6 +192,8 @@ export default function Guests() {
                 value={country}
                 onChange={(e) => setCountry(e.target.value.slice(0, 60))}
                 placeholder="Germany"
+                required
+                minLength={2}
                 disabled={busy}
               />
             </label>
@@ -204,7 +209,7 @@ export default function Guests() {
               />
             </label>
           </div>
-          <p className="newguest__hint">The robot asks two of these: last two phone digits, country, guests, check-out day.</p>
+          <p className="newguest__hint">Security questions: the robot asks the last two phone digits or the country. Guests and check-out day are not asked: a room card alone unlocks them.</p>
 
           <fieldset className="types" disabled={busy}>
             <legend>Type of guest</legend>

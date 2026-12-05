@@ -103,6 +103,14 @@ export type WifiScan =
   | { found: true; valid: false }
   | { found: true; valid: true; profile: Profile; ssid: string; password: string }
 
+/** Questions about the stay: a valid room card of a checked-in guest is enough. The token is
+ *  card-level: it answers questions (/api/robot/ask) but never reactivates a card. */
+export type QuestionCard =
+  | { found: false }
+  | { found: true; valid: false; reason: string }
+  | { found: true; valid: true; room: string; profile: Profile; locked: true }
+  | { found: true; valid: true; room: string; profile: Profile; locked: false; token: string }
+
 /** Someone in front of the robot? `size` = face width / frame width, `x` = face centre 0..1 in the image. */
 export type Presence = { faces: number; near: boolean; size: number; x: number; ms: number }
 
@@ -146,6 +154,8 @@ export type VoiceCheck = {
   similarity?: number
   tries_left?: number
   reason?: string // too_short | wrong_sentence | voice | repeat | incomplete | unavailable (the last three use no try)
+  /** After a failed try with tries left: the new sentence for the next try (made by the server). */
+  phrase?: string
   trace?: AgentTrace[]
 }
 
@@ -237,6 +247,7 @@ export const api = {
     request<{ user_id: string }>(`/api/reception/guests/${encodeURIComponent(userId)}`, undefined, 'DELETE'),
   scanCard: (image: string) => request<CardScan>('/api/card/scan', { image }),
   wifiCard: (image: string) => request<WifiScan>('/api/wifi', { image }),
+  questionCard: (image: string) => request<QuestionCard>('/api/question/card', { image }),
   /** Check-in face with liveness (same head-turn challenge as verifyFrame); held by the server until
    *  enrollComplete. A rejected challenge starts again on the next frame while attempts_left > 0. */
   enrollFrame: (session: string, image: string) =>

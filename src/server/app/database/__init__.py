@@ -3,8 +3,9 @@ guests in memory (guests.GuestStore), as before.
 
 Collections in MONGODB_DATABASE (default "apertus_identity"):
 
-    guests  one document per checked-in guest, _id = user_id (see database/guests.py)
-    meta    {_id: "card_secret", value: <32 bytes>}: the card signing key, so cards
+    guests     one document per checked-in guest, _id = user_id (see database/guests.py)
+    room_info  one document per room, _id = room number, seeded from data/rooms.json (database/rooms.py)
+    meta   {_id: "card_secret", value: <32 bytes>}: the card signing key, so cards
             printed before a restart still scan afterwards (CARD_SECRET overrides it)
 
 Robot sessions (enrol, verify) stay in memory: they last seconds to minutes.
@@ -18,8 +19,9 @@ from pymongo.errors import PyMongoError
 
 from .. import config
 from .guests import MongoGuestStore
+from .rooms import MongoRoomStore
 
-__all__ = ["MongoGuestStore", "card_secret", "connect"]
+__all__ = ["MongoGuestStore", "MongoRoomStore", "card_secret", "connect"]
 
 
 def connect() -> Database | None:

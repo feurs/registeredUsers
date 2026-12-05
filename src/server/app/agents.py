@@ -193,11 +193,11 @@ HOTEL_FACTS = """Hotel Rheinblick Basel (fictional hotel for this prototype)
 - Emergency: call 112 (ambulance 144). The robot can call the night staff."""
 
 # Who the robot is comes from prompts/robot_phrases.md (section 0), edited by the team.
-# The stay agent runs only after code verified the guest (card + face with liveness + voice),
-# and it gets this guest's own booking only: it cannot leak anyone else's.
+# The stay agent runs only after code checked the guest's room card (or the full check), and it
+# gets this guest's own booking and room details only: it cannot leak anyone else's.
 STAY = """{identity}
 
-The guest in front of you has just been verified by the system. This is their stay:
+The system has checked the room card of the guest in front of you. This is their stay:
 {booking}
 
 Hotel facts:
