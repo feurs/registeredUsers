@@ -3,11 +3,10 @@
 Commands: check in (register with the robot), a question about the stay (answered only after
 the guest is verified at the robot), call staff, no, greeting.
 
-Signals: keyword rules here (deterministic, EN/DE, incl. typical speech-to-text slips) on
-the plain transcript, the router agent on the same transcript, and the rules on a second,
-hinted transcript (agents.LISTENER_HINT). A missed "check in" is worse than a false one
-(which only makes the robot ask for the card, and the card and face checks still follow),
-so any signal for check-in wins. Measured in src/eval/commands_eval.py.
+Signals: keyword rules here (deterministic, EN/DE) and the router agent, both on the same
+transcript. Only explicit words count: speech-to-text slips ("chicken" for "check in") and a
+bare "yes" are not taken as check-in any more, because similar words started the wrong flow
+(team decision, 5 Dec). A bare "yes" / "ja" now means "I want something": the robot asks what.
 
 Tried and dropped: an Apertus agent classifying the intent straight from the audio answered
 "check_in" for every phrase, including "Nein danke" and "There is water on the floor".
@@ -29,18 +28,47 @@ LOST_KEY = re.compile(
     r"\b(verloren|vergessen)\b.{0,25}\b(schluessel|karte)\b|\bausgesperrt\b|\bno key\b|\bkein(en)? schluessel\b"
 )
 
+# "My card stopped working", "please reactivate my key": the card service (script section 2). Activation
+# runs the robot check-in; a guest whose face is already saved gets the verification, then reactivation.
+CARD_SERVICE = re.compile(
+    r"\b(re ?)?activat\w*|\b(re ?)?aktivier\w*|"
+    r"\b(key|card|keycard)s? (doesnt|does not|isnt|is not|wont|will not|stopped|has stopped|no longer) work\w*|"
+    r"\b(karte|schluessel|zimmerkarte|keycard)\b.{0,15}\b(geht|funktioniert)\b.{0,10}\bnicht\b"
+)
+
+# Topics decided by code before any agent (script sections 10-14).
+WIFI = re.compile(r"\b(wi ?fi|wlan|wireless|internet|hotspot)\b")
+# "Can I ask you some questions?": the guest wants to ask, but has not asked yet.
+ASK_ONLY = re.compile(
+    r"\b(ask|asking)\b.{0,20}\bquestions?\b|\b(have|got) (a|some|a few|few|one|two|several) questions?\b|"
+    r"\b(can|could|may) i ask\b|\bfragen? stellen\b|\b(habe|hab|haette) (eine|ein paar|einige) fragen?\b|"
+    r"\b(darf|kann) ich (sie |dich )?(etwas |was )?fragen\b"
+)
+QUESTION_WORDS = re.compile(
+    r"\b(when|what|where|how|which|who|why|is there|are there|wann|was|wo|wie|welche|welcher|wer|warum|gibt es)\b"
+)
+# About the guest's own booking: answered only after verification (card, face, voice).
+PERSONAL = re.compile(
+    r"\b(my|mein|meine|meinem|meinen|meiner)\b.{0,30}\b(room|booking|reservation|check ?out|stay|bill|invoice|"
+    r"nights?|zimmer|buchung|reservierung|auschecken|abreise|aufenthalt|rechnung|naechte)\b|"
+    r"\b(when|what time|wann|um wie viel uhr)\b.{0,15}\b(do|must|should|have to|muss|soll)\b.{0,8}\b(i|ich)\b"
+    r".{0,15}\b(check ?out|leave|auschecken|abreisen)\b|\bwhich room am i\b|\bin welchem zimmer bin ich\b"
+)
+
+
+def topic(text: str) -> str | None:
+    """wifi / ask / personal from keywords, or None (then the hotel agent looks at the question)."""
+    t = normalise(unicodedata.normalize("NFC", text))
+    if WIFI.search(t):
+        return "wifi"
+    if ASK_ONLY.search(t) and not QUESTION_WORDS.search(t):
+        return "ask"
+    if PERSONAL.search(t):
+        return "personal"
+    return None
+
+
 RULES = {
-    "check_in": _words(
-        # EN, incl. what speech-to-text makes of "check in"
-        r"check ?ins?", r"checking in", r"chicken", r"check me", r"check him", r"check hin", r"check inn", r"register", r"registration", r"enrol+",
-        r"sign (?:me )?(?:in|up)", r"set (?:me |it )?up", r"get started", r"lets (?:start|begin)", r"lets go",
-        r"lets do (?:it|this)", r"yes", r"yeah", r"yep", r"yup", r"sure", r"ok", r"okay", r"of course",
-        r"absolutely", r"please do", r"ya", r"yah",  # (yes-words: not in strict mode, see below)
-        # DE / CH
-        r"einchecken", r"einschecken", r"anmelden", r"anmeldung", r"registrieren", r"registrierung", r"ja",
-        r"jawohl", r"gerne?", r"klar", r"natuerlich", r"los gehts", r"fangen wir an", r"machen wir",
-        r"aamaelde", r"iichecke", r"jo",
-    ),
     "greeting": re.compile(
         r"^(hello|hallo|hi|hey|hiya|hoi|hoi zaeme|gruee?zi( mitenand)?|gruess?ech|servus|moin|salut|"
         r"good (morning|afternoon|evening|night)|guten (morgen|tag|abend)|guete (morge|abig|tag)|"
@@ -57,14 +85,14 @@ RULES = {
 }
 
 
-# "Yes"-type words count as check-in only in the menu. In a conversation with a verified guest
-# "Ok, when is breakfast?" is a question (found in review).
+# A bare "yes" (up to three words, no question in it): the guest wants something, the robot asks what.
 YES_WORDS = re.compile(
     r"\b(yes|yeah|yep|yup|sure|ok|okay|of course|absolutely|please do|ya|yah|ja|jawohl|gerne?|klar|natuerlich|jo)\b"
 )
+# Explicit words only (no speech-to-text slips like "chicken" or "check him").
 EXPLICIT_CHECKIN = re.compile(
-    r"\b(check ?ins?|checking in|chicken|check me|check him|check hin|check inn|register|registration|enrol+|"
-    r"sign (?:me )?(?:in|up)|einchecken|einschecken|anmelden|anmeldung|registrieren|registrierung|aamaelde|iichecke)\b"
+    r"\b(check ?in|check ins|checking in|check me in|register|registration|enrol+|sign (?:me )?(?:in|up)|"
+    r"einchecken|einschecken|anmelden|anmeldung|registrieren|registrierung|aamaelde|iichecke)\b"
 )
 
 
@@ -74,13 +102,10 @@ def rule_intent(text: str, strict: bool = False) -> str | None:
     t = normalise(unicodedata.normalize("NFC", text))
     if LOST_KEY.search(t):
         return "lost_key"
+    if CARD_SERVICE.search(t):
+        return "card"  # activate / reactivate the room card (before the negation check: "doesn't work")
     negated = re.search(r"\b(dont|do not|nicht|kein)\b", t)
     if EXPLICIT_CHECKIN.search(t) and not negated:
-        return "check_in"
-    # A bare "yes / ja / okay" (up to three words, no question in it) also means check in, but only
-    # in the menu: "Ok, when is breakfast?" is a question.
-    question = re.search(r"\b(when|what|where|how|which|is there|wann|was|wo|wie|welche|gibt es)\b", t)
-    if not strict and RULES["check_in"].search(t) and len(t.split()) <= 3 and not question and not negated:
         return "check_in"
     if RULES["staff"].search(t):
         return "staff"
@@ -88,18 +113,23 @@ def rule_intent(text: str, strict: bool = False) -> str | None:
         return "greeting"
     if RULES["no"].search(t):
         return "no"
+    if YES_WORDS.search(t) and len(t.split()) <= 3 and not QUESTION_WORDS.search(t) and not negated:
+        return "yes"
     return None
 
 
-def decide(rule: str | None, router: str | None, hinted_rule: str | None = None) -> str:
-    """Combine the signals. Returns lost_key / check_in / staff / no / question / greeting / unclear.
-    The hinted transcript only votes for check-in or lost key, never against a clear "no" or a call for staff."""
-    overruled = bool({"staff", "no"} & {rule, router})
-    if "lost_key" in (rule, router) or (hinted_rule == "lost_key" and not overruled):
-        return "lost_key"
-    if "check_in" in (rule, router) or (hinted_rule == "check_in" and not {"staff", "no"} & {rule, router}):
+def decide(rule: str | None, router: str | None) -> str:
+    """Combine the signals. Returns lost_key / check_in / staff / no / question / greeting / yes / unclear.
+    Rule "card" = card service (activate / reactivate), from CARD_SERVICE."""
+    if rule == "card":
+        # "My card stopped working": the card is there, so it is the card service, not a lost key
+        # (the router tends to say lost_key here).
         return "check_in"
-    for intent in ("staff", "no", "question", "greeting"):
+    if "lost_key" in (rule, router):
+        return "lost_key"
+    if "check_in" in (rule, router):
+        return "check_in"
+    for intent in ("staff", "no", "question", "greeting", "yes"):
         if intent in (rule, router):
             return intent
     return "unclear"

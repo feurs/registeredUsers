@@ -34,6 +34,10 @@ export default function Guests() {
   const [nights, setNights] = useState(2)
   const [roomType, setRoomType] = useState<string>(ROOM_TYPES[1])
   const [breakfast, setBreakfast] = useState(true)
+  // What the robot asks to check it is the booker (server checkin.py).
+  const [phone, setPhone] = useState('')
+  const [country, setCountry] = useState('')
+  const [party, setParty] = useState(1)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [big, setBig] = useState<Guest | null>(null) // QR shown full screen
@@ -72,11 +76,14 @@ export default function Guests() {
         room,
         { face: consent.face, voice: consent.voice && voicePossible },
         profile,
-        { nights, room_type: roomType, breakfast },
+        { nights, room_type: roomType, breakfast, phone: phone.trim(), country: country.trim(), guests: party },
       )
       setFresh(g.user_id)
       setName('')
       setRoom('')
+      setPhone('')
+      setCountry('')
+      setParty(1)
       await refresh()
     } catch (err) {
       setError((err as Error).message)
@@ -165,6 +172,40 @@ export default function Guests() {
             </label>
           </div>
 
+          <div className="newguest__row">
+            <label className="tfield tfield--grow">
+              Phone
+              <input
+                value={phone}
+                onChange={(e) => setPhone(e.target.value.replace(/[^0-9+()\s./-]/g, '').slice(0, 30))}
+                placeholder="+41 79 123 45 67"
+                inputMode="tel"
+                disabled={busy}
+              />
+            </label>
+            <label className="tfield tfield--grow">
+              Country (travelled from)
+              <input
+                value={country}
+                onChange={(e) => setCountry(e.target.value.slice(0, 60))}
+                placeholder="Germany"
+                disabled={busy}
+              />
+            </label>
+            <label className="tfield">
+              Guests
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={party}
+                onChange={(e) => setParty(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                disabled={busy}
+              />
+            </label>
+          </div>
+          <p className="newguest__hint">The robot asks two of these: last two phone digits, country, guests, check-out day.</p>
+
           <fieldset className="types" disabled={busy}>
             <legend>Type of guest</legend>
             {PROFILES.map((p) => (
@@ -242,6 +283,9 @@ export default function Guests() {
                   <p className="gcard__stay">
                     {g.booking.room_type} · out {g.booking.check_out} {g.booking.checkout_time}
                     {g.booking.breakfast ? ' · breakfast' : ''}
+                    {g.booking.guests ? ` · ${g.booking.guests} guest${g.booking.guests > 1 ? 's' : ''}` : ''}
+                    {g.booking.country ? ` · from ${g.booking.country}` : ''}
+                    {g.booking.phone ? ` · phone …${g.booking.phone.replace(/\D/g, '').slice(-2)}` : ''}
                   </p>
                 )}
                 <ul className="gcard__status">

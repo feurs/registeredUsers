@@ -24,7 +24,7 @@
   width: min(60vh, 460px);
   aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(circle, rgb(124 199 155 / 0.45), rgb(124 199 155 / 0) 65%);
+  background: radial-gradient(circle, rgb(146 87 255 / 0.45), rgb(146 87 255 / 0) 65%);
 }
 
 .spark {
@@ -33,15 +33,15 @@
 }
 
 .spark--0 {
-  background: var(--brass-hi);
+  background: #c6a1ff;
 }
 
 .spark--1 {
-  background: var(--ok);
+  background: #9257ff;
 }
 
 .spark--2 {
-  background: var(--sky);
+  background: #f4e7ff;
 }
 
 /* ---------- agents drawer ---------- */

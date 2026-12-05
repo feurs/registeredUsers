@@ -64,6 +64,8 @@ export default function Verify() {
             if (cancelled) return
             if (r.found && r.valid && (r.next === 'no_face' || r.next === 'registered')) {
               setCardNotice('No consent for face registration on this card. Please see reception.')
+            } else if (r.found && r.valid && r.next === 'locked') {
+              setCardNotice('Too many failed checks for this guest. Please see reception.')
             } else if (r.found && r.valid) {
               setCardNotice(null)
               setFrames([])

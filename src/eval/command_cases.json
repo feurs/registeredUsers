@@ -9,27 +9,7 @@
       "en"
     ],
     [
-      "Yes, please.",
-      "en"
-    ],
-    [
-      "Yes.",
-      "en"
-    ],
-    [
-      "Sure, let's do it.",
-      "en"
-    ],
-    [
-      "Okay.",
-      "en"
-    ],
-    [
       "Can you register me?",
-      "en"
-    ],
-    [
-      "I want to set up the robot service.",
       "en"
     ],
     [
@@ -37,15 +17,7 @@
       "en"
     ],
     [
-      "Let's get started.",
-      "en"
-    ],
-    [
       "Sign me up.",
-      "en"
-    ],
-    [
-      "Yeah, why not.",
       "en"
     ],
     [
@@ -54,22 +26,6 @@
     ],
     [
       "Einchecken, bitte.",
-      "de"
-    ],
-    [
-      "Ja, gerne.",
-      "de"
-    ],
-    [
-      "Ja.",
-      "de"
-    ],
-    [
-      "Klar, machen wir.",
-      "de"
-    ],
-    [
-      "Okay.",
       "de"
     ],
     [
@@ -85,48 +41,40 @@
       "de"
     ],
     [
-      "Los geht's.",
-      "de"
-    ],
-    [
-      "Ja bitte.",
-      "de"
-    ],
-    [
-      "Natürlich.",
-      "de"
+      "I want to set up the robot service.",
+      "en"
     ]
   ],
   "other": [
     [
       "When is breakfast?",
       "en",
-      "question"
+      "info"
     ],
     [
       "Where is the gym?",
       "en",
-      "question"
+      "info"
     ],
     [
       "How do I get to the train station?",
       "en",
-      "question"
+      "info"
     ],
     [
       "Wie ist das WLAN-Passwort?",
       "de",
-      "question"
+      "wifi"
     ],
     [
       "Wann gibt es Frühstück?",
       "de",
-      "question"
+      "info"
     ],
     [
       "Gibt es hier ein Restaurant?",
       "de",
-      "question"
+      "info"
     ],
     [
       "I need to talk to a person.",
@@ -197,6 +145,71 @@
       "Meine Karte ist weg.",
       "de",
       "lost_key"
+    ],
+    [
+      "Yes, please.",
+      "en",
+      "ask_what"
+    ],
+    [
+      "Yes.",
+      "en",
+      "ask_what"
+    ],
+    [
+      "Sure, let's do it.",
+      "en",
+      "clarify"
+    ],
+    [
+      "Okay.",
+      "en",
+      "ask_what"
+    ],
+    [
+      "Let's get started.",
+      "en",
+      "clarify"
+    ],
+    [
+      "Yeah, why not.",
+      "en",
+      "clarify"
+    ],
+    [
+      "Ja, gerne.",
+      "de",
+      "ask_what"
+    ],
+    [
+      "Ja.",
+      "de",
+      "ask_what"
+    ],
+    [
+      "Klar, machen wir.",
+      "de",
+      "ask_what"
+    ],
+    [
+      "Okay.",
+      "de",
+      "ask_what"
+    ],
+    [
+      "Los geht's.",
+      "de",
+      "clarify"
+    ],
+    [
+      "Ja bitte.",
+      "de",
+      "ask_what"
+    ],
+    [
+      "Natürlich.",
+      "de",
+      "ask_what"
     ]
   ]
 }

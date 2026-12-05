@@ -5,6 +5,37 @@ The robot's own screen at http://localhost:5180 (`src/client/src/pages/Robot.tsx
 and listens (Apertus speech-to-text); nothing is written on the screen. Success is shown by the robot's face
 and a burst of sparks. Staff controls only with `/?staff` (settings, agents) and `/?debug` (camera view).
 
+## How it looks
+
+Design by the team's designer (prototype `robot-face.html`): purple eyes in a glowing frame on black, font Pliant
+(SIL OFL 1.1, `src/client/src/assets/fonts/`). The animation is `src/client/src/lib/faceEngine.ts`, ported
+from the prototype unchanged; `RobotFace.tsx` only sets the state. Four face states:
+
+| State | When | Face |
+|---|---|---|
+| idle | nothing to do (card, face step) | blinks, glances left or right now and then |
+| listening | robot's turn is over, microphone open, or keyboard open | the frame becomes a moving wave, stronger with the guest's voice |
+| thinking | waiting for Apertus or the backend | a bright light runs around the frame |
+| speaking | the voice plays | a soft mouth talks; the eyes lift and tilt with it |
+
+Liveness check: it starts only after the robot has finished talking, plus 1.2 s, so the guest can lower the phone;
+the server's time limit (`VERIFY_TIMEOUT`, now 20 s) starts with the first frame. The eyes show the head turn and an arrow under the face points the same way.
+The sentence to read aloud appears large under the face. What the robot heard appears word by word in a speech
+bubble. The key button (bottom right) opens the keyboard; the face moves up and gets smaller, a tap on the face
+closes it. Not in the prototype, added for our flow: a digit row and German layout on the keyboard, a dimmed face
+while asleep, purple sparks after a success, the robot's lines as text for type B.
+**Asleep:** the eyes close to a thin line and droop, the frame breathes slowly, no blinks.
+**Happy:** after each success the eyes squint up, the frame glows brighter and a closed smile shows (with the sparks).
+**Camera frame** (`components/robot/CameraFrame.tsx`): while the robot asks for the room card (or the Wi-Fi card),
+a frame with the live camera rises from below, mirrored like a selfie, with a scanning line and corners. The face
+moves up, smaller, and looks down at it. When the code is read, a check mark draws, the face smiles, and the frame
+flies up into the face and fades. Nothing is recorded. Not shown for type C (blind guests).
+**Background** (`components/robot/Aurora.tsx`), on by default: bright, soft purple, pink and blue light flowing
+around the screen edge and fading into a black centre, so the face stays readable. `/?bg=black` or the button in
+`/?staff` switches to plain black (remembered in the browser). CSS only, no extra libraries.
+**Staff preview** (`/?staff`), keys from the prototype: ↑ listening, ← thinking, → speaking, ↓ idle,
+Space cycles the head turn (off / left / right), R shows a sample sentence, Esc back to live.
+
 ## What the robot does
 
 The robot sleeps while nobody is in front of the camera and **listens only while a face is in view**.
@@ -17,9 +48,14 @@ read. Nothing else makes a sound. The microphone
 ignores the robot's own voice and its sounds.
 
 **1. Check in with the robot** (after reception has issued the card and asked for consent):
-room card (QR to the camera) → face (only with face consent; taken automatically once the face holds still) →
-voice (only with voice consent; the guest reads a ~10-word sentence, only a 256-number speaker embedding is kept) →
-two questions (secret word typed, so nobody overhears it; one open question spoken, which also adds a voice sample).
+room card (QR to the camera) → **two questions about the booking**, picked at random from: last two digits of the
+phone number, the country the guest travelled from, how many people are in the booking, the check-out day
+(`checkin.py`, fixed text EN/DE, no model). Code compares the answers with the booking, loosely about how it is said
+("sixty seven", "Deutschland", "Monday the 7th") and strictly about the fact. The robot never says which answer was
+wrong; if not all fit, nothing is saved and it counts as a failed check → face (only with face consent; the server
+refuses it before the answers fit; taken once the robot has finished talking, plus 1.2 s, and the face holds still) →
+voice (only with voice consent; the guest reads a ~10-word sentence, only a 256-number speaker embedding is kept).
+The phone, country and number of guests are entered on `/guests` (test guests). The secret word is gone.
 
 **2. Ask about the stay** ("When do I check out?", "Which room am I in?", "Is breakfast included?"). Answered only
 after code has verified the guest:
@@ -32,10 +68,35 @@ guest's booking only, in one short sentence. Follow-up questions use the token u
 (2 s without a close face), then it is dropped. A guest who is not checked in with the robot yet is checked in
 first; one without a face template is sent to reception.
 
+**Hotel information (script section 14).** Questions anyone may ask ("When is breakfast?", "Is there a gym?")
+are answered at once, with no checks: the **hotel** agent sees only the public hotel facts, never guest data.
+It answers in one sentence ("Certainly. Breakfast is from 06:30…"), then the robot asks "Is there anything else
+I can help you with?". Not in the facts: "I'm sorry, I don't have that information…". "Can I ask some
+questions?" gets "Certainly. What would you like to know?". Questions about the guest's **own** booking
+("When do I check out?", "Which room am I in?") go through the full check (card, face, voice) below; code
+rules and the hotel agent both decide what is personal.
+
+**Wi-Fi (script sections 10-13).** "What's the Wi-Fi password?" → room card only, no face or voice: a valid
+card of a checked-in guest shows network and password on the screen (`POST /api/wifi`, values from
+`WIFI_SSID` / `WIFI_PASSWORD`), cleared after 30 s. A blind guest (type C) is not told the password aloud in
+the lobby; staff help instead.
+
+**Card activation and reactivation (script section 2).** "I want to check in" / "please activate my card":
+the robot check-in below ends with "Your key card has been successfully activated." "My card stopped working"
+/ "please reactivate it" for a guest whose face is already saved: face + liveness + voice, then "Your key card
+has been successfully reactivated." (mock lock system).
+
+**At most three failed checks (script 16.1).** Failed verifications are counted per guest across sessions
+(`VERIFY_MAX_FAILS`, cleared by a success or after `VERIFY_FAILS_RESET` s). At the limit the robot says
+"The maximum number of verification attempts has been reached…" and starts no new check.
+
 **3. Lost key.** "I lost my key card" (EN/DE, also "locked out", "Schlüssel verloren"). No card, so the robot asks
-for the room number and surname (said or typed; the keyboard opens). Code finds exactly one checked-in guest with
-that room and surname (two transcripts in parallel: plain 8B, and 70B hinted with "room number + surname"; numbers
-as digits or words, EN/DE). Then the same face + liveness + read-aloud voice check as for questions. Only then
+two simple things, one at a time (said, or typed by type B; the keyboard opens only for type B):
+"What is your room number?" (`/api/lost/identify`), then one booking question that every guest of that room can
+answer (`/api/lost/answer`). It always asks the question, so the robot never tells whether a room is occupied.
+Code needs exactly one guest of that room whose booking fits the answer (two transcripts in parallel: plain 8B,
+and 70B hinted for numbers; digits or words, EN/DE). Surnames were dropped: speech-to-text mangled them.
+Then the same face + liveness + read-aloud voice check as for questions. Only then
 `/api/keys/spare` records a single-use spare key (mock dispenser) and the robot says "Here is a single-use key for
 room 214." The answer never contains a name and "not found" does not say which part was wrong; after 8 failed
 lookups a minute, lookups stop for a minute. Three tries, then "Sorry, I couldn't find your booking."
@@ -54,36 +115,39 @@ Stored with the guest (`profile`); the robot learns it from the room card and ad
 |---|---|---|
 | A | standard | voice in and out, nothing written on screen |
 | B | cannot hear or speak | everything the robot says also appears as text; keyboard opens by itself; no voice step (no voice consent possible) |
-| C | cannot see the screen | voice only: no keyboard; the secret becomes a short phrase said quietly; card prompt says how far to hold it |
+| C | cannot see the screen | voice only: no keyboard; booking questions answered aloud; card prompt says how far to hold it |
 
 Before the card is read the robot does not know the type: a guest who cannot hear taps the keyboard button,
 which also turns on the text.
 
 ## Commands (how "check in" is recognised)
 
-Three independent signals; code decides (`commands.py`, `main.command`):
-1. **Keyword rules** (EN/DE, incl. "yes"/"ja"/"okay", since the robot asks a yes/no question, and typical
-   speech-to-text slips like "chicken" or "check him" for "check in");
-2. the **router** agent on the transcript;
-3. the rules on a **second, hinted transcript** (Apertus is told the robot's question and the expected answers).
-   It catches "Ja, gerne" / "einchecken", but it can echo the question or invent a sentence, so it only ever votes
-   for check-in, never against a clear "no" or a call for staff, and is ignored when much longer than the plain one.
+Two signals; code decides (`commands.py`, `main.command`):
+1. **Keyword rules** (EN/DE). Only explicit words start a check-in: "check in", "einchecken", "register",
+   "activate my card", "my card stopped working". Sound-alikes such as "chicken" or "check him" are **not** rules
+   any more: they made false starts. A bare "yes", "ja", "okay" or "gerne" is not a check-in either; the robot asks
+   "What would you like to know?" instead.
+2. the **router** agent on the transcript (its prompt says the same: a bare yes is `unclear`).
 
-Any signal for check-in wins: a false start only makes the robot ask for the card. The guard's **rules** always
+The second, hinted transcript was dropped: it invented check-ins from noise. One Apertus speech-to-text call per turn.
+Anything unclear gets a question back, never an action.
+
+A card problem ("my card stopped working") always goes to check-in / reactivation, before lost key. The guard's **rules** always
 block; the guard **model** blocks only answers (it flagged "Yes." and "Nein danke" as attacks in tests).
 
-Measured with `src/eval/commands_eval.py` (Piper voices, 24 EN/DE ways to say "check in" + 20 other phrases, two
-speeds each, sent as audio to `POST /api/robot/command`):
+Measured with `src/eval/commands_eval.py` (Piper voices, 11 EN/DE ways to say "check in" + 33 other phrases, two
+speeds each, sent as audio to `POST /api/robot/command`), 5 Dec after the change:
 
-| | plain transcript, router only | + rules | + hinted transcript (final) |
-|---|---|---|---|
-| "check in" caught (of 48) | 35–39 | 38–42 | **43–45** (varies run to run) |
-| false check-ins (of 40) | | | **0** |
-| right action for the others (of 40: questions, lost key, staff, no, greetings) | | | **35** (lost key: 7 of 8; German is the weak spot) |
+| | result |
+|---|---|
+| "check in" caught (of 22) | **17** (rules alone 13, router alone 17) |
+| false check-ins (of 66) | **0** |
+| right action for the others (of 66) | **55** before the short-phrase fix below |
 
-Still missed: "Ja." heard as "no", "Los geht's." heard as "no skits". Tried and dropped: an Apertus agent
-classifying the intent straight from the audio said "check_in" for every phrase, "Nein danke" included.
-Synthetic voices only: real guests, accents and hall noise still need testing.
+Misses are speech-to-text slips: "Check in." heard as "chicken" or "check him", "Einchecken" as "Eintritt",
+"Ja." as "no". A slip now gets a question back instead of a false start; the guest just says it again.
+The guard model flagged "Sure, let's do it" as injection, so unclear phrases of 5 words or fewer get a question,
+not a refusal. Synthetic voices only: real guests, accents and hall noise still need testing.
 
 ## Turn taking (how the robot hears)
 
@@ -109,8 +173,8 @@ go for a relaxing stay").
 (`prompts.limit_sentences`, also splits run-on lists, max 180 characters; the trace shows "cut N sentences"),
 and checked for every fixed line in the script and in `robotText.ts` by `src/eval/phrases_check.py`.
 
-Temporary test aid: the robot screen shows what it heard (`SHOW_HEARD` in `Robot.tsx`; set to false for the demo).
-A secret is never shown.
+Temporary test aid: the robot screen shows what it heard, in the speech bubble (`SHOW_HEARD` in `Robot.tsx`; set to false for the demo).
+Answers about the booking are never shown.
 
 ## Apertus agents
 
@@ -162,7 +226,7 @@ stay agent only after verification, and it has no other guest's data. Small set:
 | Avatar | `RobotFace.tsx`, animated SVG: sleep, awake, listening (ears glow), hearing (sound waves), thinking (waiting for Apertus), talking (while the voice plays), happy; `Sparkles.tsx` for successes. Eyes follow the person. |
 | Presence | `POST /api/presence`: YuNet detection only, no template, frame dropped. Awake after 3 close frames (`PRESENCE_MIN_FACE`, 0.10 of frame width). |
 | Voice | `useSpeaker.ts`: every line in the bubble is also spoken via `POST /api/tts` (Piper, on this machine), and each check-in question is read aloud. A new line cuts off the old one, except follow-ups ("Thank you, room 214." → next step), which wait. Synthesis of the next line starts while the current one plays; the greeting is synthesised in advance. Voice follows the EN/DE switch; Apertus replies get the voice of the language they are written in. The mouth moves while the voice plays; the "listening" indicator ignores the robot's own voice. Speaker button in the top bar mutes it. If a voice file is missing, the robot just stays silent. |
-| Keyboard | `OnScreenKeyboard.tsx`: round button bottom right; EN QWERTY / DE QWERTZ with ä ö ü ß; hidden input for the secret word. Typed text goes the same way as speech. |
+| Keyboard | `OnScreenKeyboard.tsx`: round button bottom right; EN QWERTY / DE QWERTZ with ä ö ü ß; Typed text goes the same way as speech. |
 | Languages | The robot answers in the language the guest speaks or types (guessed from the words); staff can switch EN/DE in settings. |
 | Debug | `/?debug` shows the hidden camera feed, face size and position, and which microphone is used. |
 
