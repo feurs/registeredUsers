@@ -120,9 +120,9 @@ VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", 0.45))
 # Robot check-in by profile (main.enroll_complete): the face, then the voice (A reads a sentence on
 # screen, C repeats it after the robot) or one booking question (B; A when the voice failed).
 ENROLL_PHRASE_WORDS = {"A": 6, "C": 5}  # longest check-in sentence per profile
-# Such short sentences hold little voice, so check-in accepts less than verification
-# (voice.MIN_VOICED_S = 1.5 s). Not yet measured how much worse the template gets.
-# Type C also gets the 5-word sentence and this minimum at verification: they repeat it from memory.
+# Such short sentences hold little voice, so check-in accepts less than voice.MIN_VOICED_S (1.5 s).
+# Not yet measured how much worse the template gets. Verification's digits are short too and use
+# this minimum as well (main.verify_voice).
 ENROLL_MIN_VOICE_S = float(os.environ.get("ENROLL_MIN_VOICE_S", 1.0))
 CHECKIN_QUESTIONS = int(os.environ.get("CHECKIN_QUESTIONS", 1))  # booking questions at check-in
 # Voice check at verification: random digits (checkin.digit_phrase). Type C repeats them from memory.
