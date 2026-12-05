@@ -360,6 +360,14 @@ LISTENER_BOOKING = (
 )
 
 
+LISTENER_DIGITS = " Context: the speaker reads single digits aloud. Write each digit as a numeral, separated by spaces."
+
+
+def transcribe_digits(wav_b64: str, lang: str | None = None) -> tuple[str, Trace]:
+    """The voice check's digits. Only that digits are spoken goes into the prompt, never which ones."""
+    return transcribe(wav_b64, lang, context=LISTENER_DIGITS, name="listener (digits)")
+
+
 def transcribe_room(wav_b64: str, lang: str | None = None) -> tuple[str, Trace]:
     return transcribe(wav_b64, lang, context=LISTENER_ROOM, model=config.ROBOT_MODEL, name="listener (room number)", short=True)
 

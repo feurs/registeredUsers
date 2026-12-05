@@ -125,6 +125,9 @@ ENROLL_PHRASE_WORDS = {"A": 6, "C": 5}  # longest check-in sentence per profile
 # Type C also gets the 5-word sentence and this minimum at verification: they repeat it from memory.
 ENROLL_MIN_VOICE_S = float(os.environ.get("ENROLL_MIN_VOICE_S", 1.0))
 CHECKIN_QUESTIONS = int(os.environ.get("CHECKIN_QUESTIONS", 1))  # booking questions at check-in
+# Voice check at verification: random digits (checkin.digit_phrase). Type C repeats them from memory.
+# All but one must be heard, in order. Short, so the voice minimum is ENROLL_MIN_VOICE_S, not 1.5 s.
+VERIFY_DIGITS = {"read": 6, "C": 4}
 ENROLL_VOICE_TRIES = 3  # then A gets the booking question, C is sent to reception
 # Check-in face: the same head-turn challenge as verification (main.enroll_frame). A failed
 # challenge may be repeated this often; the last failure counts towards VERIFY_MAX_FAILS.

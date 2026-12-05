@@ -82,8 +82,7 @@ def new_salt() -> bytes:
     return secrets.token_bytes(16)
 
 
-# Read-aloud sentence for the voice check: fresh per check (about 3,000 combinations per
-# language), so a recording made in the lobby does not fit. Plain words, easy to read and to hear.
+# Words for the check-in sentence (short_phrase). Verification uses digits (digit_phrase).
 _EN = {
     "adj": ["green", "quiet", "golden", "little", "silver", "happy", "sleepy", "bright"],
     "noun": ["cat", "boat", "lantern", "owl", "train", "tiger", "bicycle", "piano"],
@@ -97,17 +96,6 @@ _DE = {
     "verb": ["warten", "spielen", "tanzen", "schlafen", "leuchten", "ruhen"],
     "place": ["Fluss", "Turm", "Hafen", "Markt", "Brunnen", "Bahnhof"],
 }
-
-
-def read_phrase(lang: str) -> tuple[str, list[str]]:
-    """A sentence to read aloud, and its four key words (what the transcript must contain)."""
-    w = _DE if lang == "de" else _EN
-    adj, noun, verb, place = (random.choice(w[k]) for k in ("adj", "noun", "verb", "place"))
-    if lang == "de":
-        text = f"Die {adj} {noun} {verb} am {place}."
-    else:
-        text = f"The {adj} {noun} {verb} near the {place}."
-    return text, [normalise(x) for x in (adj, noun, verb, place)]
 
 
 # Check-in sentences end with a common adverb (or a place in German): city names and German
@@ -170,6 +158,56 @@ _ONES = {
     "achtzig": 80, "neunzig": 90,
 }
 _DE_COMPOUND = re.compile(r"\b([a-z]+?)und(zwanzig|dreissig|vierzig|fuenfzig|sechzig|siebzig|achtzig|neunzig)\b")
+
+
+# ---------- digits for the voice check at verification ----------
+# Real voices (5 Dec): the random read-aloud sentences were often misheard (0-1 of 4 key words heard),
+# so the guest now says random digits. No 0 (zero / oh / null) and never the same digit twice in a row
+# ("double seven"). 6 digits: about 330,000 combinations, so a recording made in the lobby does not fit.
+
+# A single spoken digit as speech-to-text writes it: words (EN, DE, Swiss German after normalise)
+# and the homophones it picks for a lone digit ("for", "to", "ate").
+_SPOKEN_DIGITS = {
+    **{w: str(n) for w, n in _ONES.items() if 0 < n < 10},
+    "won": "1", "to": "2", "too": "2", "tree": "3", "for": "4", "fore": "4", "ate": "8",
+    "eine": "1", "eis": "1", "zwoei": "2", "drue": "3", "foif": "5", "foeif": "5", "saechs": "6", "sibe": "7",
+    "sibni": "7", "nuen": "9",
+}
+
+
+def digit_phrase(count: int) -> tuple[str, list[str]]:
+    """Random digits to say aloud, shown spaced ("4 7 2 9 1 8") so they are read one by one."""
+    digits = [secrets.choice("123456789")]
+    while len(digits) < count:
+        d = secrets.choice("123456789")
+        if d != digits[-1]:
+            digits.append(d)
+    return " ".join(digits), digits
+
+
+def spoken_digits(text: str) -> list[str]:
+    """The single digits in a transcript, in order: "4 7 2", "472", "four seven two", "vier sieben zwei"."""
+    out: list[str] = []
+    for w in normalise(text).split():
+        if w.isdigit():
+            out.extend(w)
+        elif w in _SPOKEN_DIGITS:
+            out.append(_SPOKEN_DIGITS[w])
+    return out
+
+
+def digit_hits(heard: str, digits: list[str]) -> int:
+    """How many of the digits were heard in the right order (longest common subsequence).
+    A transcript with many more digits counts as none: reading out every digit must not fit."""
+    said = spoken_digits(heard)
+    if len(said) > len(digits) + 2:
+        return 0
+    row = [0] * (len(digits) + 1)
+    for x in said:
+        diag = 0
+        for j, y in enumerate(digits):
+            diag, row[j + 1] = row[j + 1], diag + 1 if x == y else max(row[j + 1], row[j])
+    return row[-1]
 
 
 def room_candidates(text: str) -> set[str]:

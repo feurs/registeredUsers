@@ -234,9 +234,9 @@ class VerifySession:
     voice_tries: int = 0
     voice_repeats: int = 0  # samples not counted as a try: speech-to-text failed, not the guest
     voice_similarity: float | None = None
-    # Key words of the fresh sentence shown on screen (checkin.read_phrase): a lobby recording does not fit.
+    # The fresh digits shown on screen (checkin.digit_phrase): a lobby recording does not fit.
     voice_words: list[str] = field(default_factory=list)
-    voice_lang: str = "en"  # the sentence's language: a hint for speech-to-text
+    voice_lang: str = "en"  # the screen language: a hint for speech-to-text
     # Lost card (main.lost_identify): no card, so the face is first compared with the guests of the
     # room; the first matching straight-ahead frame sets user_id, 1:1 from there. A guest without a
     # voice template (type B always) answers one booking question instead of the voice check.

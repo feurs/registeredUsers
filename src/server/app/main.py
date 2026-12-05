@@ -30,7 +30,7 @@ from . import agents, apertus, booking, cards, checkin, config, database, prompt
 from .face import SFACE_THRESHOLD, FaceEngine, FaceScan, cosine, decode_data_url
 from .guests import EnrollSession, Guest, GuestStore, SessionStore, VerifySession
 from . import commands
-from .voice import MIN_VOICED_S, VoiceEngine, VoiceError, similarity
+from .voice import VoiceEngine, VoiceError, similarity
 
 # Base64 inflates by 4/3; the data URL prefix is small.
 MAX_DATA_URL = config.MAX_IMAGE_BYTES * 4 // 3 + 100
@@ -750,26 +750,24 @@ def verify_session(session_id: str) -> VerifySession:
 
 @app.post("/api/verify/{session_id}/phrase")
 def verify_phrase(session_id: str, body: LangIn):
-    """A fresh sentence for the guest to read aloud (shown on screen; spoken for blind guests)."""
+    """Fresh digits for the guest to say aloud (shown on screen; spoken for blind guests)."""
     session = verify_session(session_id)
     session.voice_lang = body.lang
     return {"text": new_sentence(session, guests.get(session.user_id))}
 
 
 def new_sentence(session: VerifySession, guest: Guest | None) -> str:
-    """A sentence for the voice check, never the one before, made here (never by the client); its key
-    words stay in the session. Type C hears it once and repeats it from memory: the short check-in
-    sentence (5 words), not 7. Also called after each failed try (verify_voice): a word the listener
-    keeps mishearing fails again in the same sentence, and a known sentence gives time to prepare a
-    recording or a cloned voice."""
+    """Random digits for the voice check, never the ones before, made here (never by the client); they
+    stay in the session. Type C hears them once and repeats them from memory, so fewer
+    (config.VERIFY_DIGITS). Also called after each failed try (verify_voice): known digits give time
+    to prepare a recording or a cloned voice. Digits, not a sentence: real voices (5 Dec) often got
+    0-1 of a sentence's 4 key words through speech-to-text."""
+    count = config.VERIFY_DIGITS["C" if guest and guest.profile == "C" else "read"]
     for _ in range(5):
-        if guest and guest.profile == "C":
-            text, words = checkin.short_phrase(session.voice_lang, config.ENROLL_PHRASE_WORDS["C"])
-        else:
-            text, words = checkin.read_phrase(session.voice_lang)
-        if words != session.voice_words:
+        text, digits = checkin.digit_phrase(count)
+        if digits != session.voice_words:
             break
-    session.voice_words = words
+    session.voice_words = digits
     return text
 
 
@@ -785,33 +783,35 @@ def verify_voice(session_id: str, body: HearIn):
     if session.voice_tries >= 3:
         return {"needed": True, "match": False, "tries_left": 0}
     raw = wav_b64(body.audio)
-    # The guest must read this check's fresh sentence: a recording made in the lobby does not have it.
+    # The guest must say this check's fresh digits: a recording made in the lobby does not have them.
     if not session.voice_words:
-        raise HTTPException(400, "Ask for the sentence first (/phrase).")
-    # Only the sentence's language goes to the listener, never the sentence itself (see transcribe).
-    heard, t_heard = agents.transcribe(body.audio, session.voice_lang)
+        raise HTTPException(400, "Ask for the digits first (/phrase).")
+    # Only "digits are spoken" and the language go to the listener, never the digits (see transcribe).
+    heard, t_heard = agents.transcribe_digits(body.audio, session.voice_lang)
     # Speech-to-text failed, not the guest: no try is used up, and nothing is compared or returned.
     # Apertus down: a technical error. A transcript in another script: "please repeat", capped,
     # since a guest (or someone else) could cause it on purpose.
     if t_heard.result == agents.UNAVAILABLE:
         return {"needed": True, "match": False, "reason": "unavailable", "tries_left": 3 - session.voice_tries,
                 "trace": [t_heard.json()]}
-    # Noise instead of the sentence (the speech detector heard no voice): also "please repeat", capped.
+    # Noise instead of the digits (the speech detector heard no voice): also "please repeat", capped.
     if (t_heard.result == agents.WRONG_LANGUAGE or agents.is_noise(t_heard)) and session.voice_repeats < 3:
         session.voice_repeats += 1
         return {"needed": True, "match": False, "reason": "repeat", "tries_left": 3 - session.voice_tries,
                 "trace": [t_heard.json()]}
-    # Half a sentence (the guest paused and the microphone ended the clip): "please say it again",
-    # no try used, capped like noise. Fewer words than the sentence's key words cannot hold enough of them.
-    hits = checkin.phrase_hits(heard, session.voice_words)
-    phrase_ok = hits >= 3
-    words = f"{hits} of {len(session.voice_words)} key words"
-    if not phrase_ok and len(checkin.normalise(heard).split()) < len(session.voice_words) and session.voice_repeats < 3:
+    # Some digits missing (the guest paused and the microphone ended the clip): "please say them again",
+    # no try used, capped like noise. All but one digit must be heard, in order.
+    need = len(session.voice_words) - 1
+    hits = checkin.digit_hits(heard, session.voice_words)
+    phrase_ok = hits >= need
+    # What was heard, for the staff panel: only the digits shown on screen, nothing personal.
+    words = f'{hits} of {len(session.voice_words)} digits, heard "{heard[:60]}"'
+    if not phrase_ok and len(checkin.spoken_digits(heard)) < need and session.voice_repeats < 3:
         session.voice_repeats += 1
         return {"needed": True, "match": False, "reason": "incomplete", "tries_left": 3 - session.voice_tries,
-                "trace": [t_heard.json(), {"agent": "code: sentence read", "result": f"incomplete, {words}", "ms": 0, "fallback": False}]}
-    # Type C's sentence is short (5 words, about 1.2-1.9 s of voice): the check-in minimum, not 1.5 s.
-    min_s = config.ENROLL_MIN_VOICE_S if guest.profile == "C" else MIN_VOICED_S
+                "trace": [t_heard.json(), {"agent": "code: digits read", "result": f"incomplete, {words}", "ms": 0, "fallback": False}]}
+    # Digits are short (4-6, about 1.2-2 s of voice): the check-in minimum, not 1.5 s.
+    min_s = config.ENROLL_MIN_VOICE_S
     try:
         vp = voices.embed(raw, min_s)
     except VoiceError:
@@ -824,20 +824,21 @@ def verify_voice(session_id: str, body: HearIn):
     session.voice_tries += 1
     left = 3 - session.voice_tries
     if vp is None:
-        # A try was used: the next one gets a new sentence (sent back here, no extra request).
+        # A try was used: the next one gets new digits (sent back here, no extra request).
         fresh = {"phrase": new_sentence(session, guest)} if left > 0 else {}
-        return {"needed": True, "match": False, "reason": "too_short", "tries_left": left, "trace": [t_heard.json()]} | fresh
+        trace = [t_heard.json(), {"agent": "code: digits read", "result": f"{'match' if phrase_ok else 'wrong'}, {words}", "ms": 0, "fallback": False}]
+        return {"needed": True, "match": False, "reason": "too_short", "tries_left": left, "trace": trace} | fresh
     sim = round(similarity(guest.voice, vp.embedding), 3)
     session.voice_similarity = sim
     session.voice_ok = session.voice_ok or (phrase_ok and sim >= config.VOICE_THRESHOLD)
     trace = [
         t_heard.json(),
-        {"agent": "code: sentence read", "result": f"{'match' if phrase_ok else 'wrong'}, {words}", "ms": 0, "fallback": False},
+        {"agent": "code: digits read", "result": f"{'match' if phrase_ok else 'wrong'}, {words}", "ms": 0, "fallback": False},
         {"agent": "voice check (WeSpeaker)", "result": f"similarity {sim}", "ms": vp.ms, "fallback": False},
     ]
     reason = None if session.voice_ok else ("wrong_sentence" if not phrase_ok else "voice")
-    # A failed try: the next one gets a new sentence. Noise, half a sentence or a gateway error
-    # (above) keep the same one: the guest was not really heard and should just say it again.
+    # A failed try: the next one gets new digits. Noise, missing digits or a gateway error
+    # (above) keep the same ones: the guest was not really heard and should just say them again.
     fresh = {"phrase": new_sentence(session, guest)} if not session.voice_ok and left > 0 else {}
     return {"needed": True, "match": session.voice_ok, "similarity": sim, "reason": reason, "tries_left": left, "trace": trace} | fresh
 
