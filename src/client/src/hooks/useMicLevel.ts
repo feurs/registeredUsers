@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { audioContext } from '../lib/audio'
 import { toWavBase64 } from '../lib/wav'
+import { micMutedBySound } from '../lib/sounds'
 
 /** Loud this long = the guest started talking (the 0.4 s before it are kept too). */
 const SPEECH_ON_MS = 150
@@ -230,7 +231,7 @@ export function useMicLevel({ ignore = false, onUtterance }: Options = {}) {
             }
           } else deadSince = null
 
-          const deaf = ignoring.current || now < ignoreUntil.current
+          const deaf = ignoring.current || now < ignoreUntil.current || micMutedBySound()
           const { minRms, overFloor } = thresholds(sens.current)
           if (!deaf) {
             // Rise slowly, fall fast: speech pauses keep the floor low.

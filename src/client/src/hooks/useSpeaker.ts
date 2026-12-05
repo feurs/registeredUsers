@@ -137,8 +137,11 @@ export function useSpeaker() {
 
   useEffect(() => () => stop(), [stop]) // the shared AudioContext stays open
 
+  /** Resolves when everything said so far has been spoken (or cut off). */
+  const whenQuiet = useCallback(() => chain.current, [])
+
   /** True from the moment a line is said until the last queued line has finished. */
   const busy = speaking || pending > 0
 
-  return { speak, stop, unlock, prefetch, speaking, busy, enabled, toggle }
+  return { speak, stop, unlock, prefetch, whenQuiet, speaking, busy, enabled, toggle }
 }

@@ -39,12 +39,14 @@ def complete(model: str, messages: list[dict], max_tokens: int = 200, temperatur
     )
     started = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=60) as res:
+        with urllib.request.urlopen(req, timeout=config.APERTUS_TIMEOUT) as res:
             data = json.load(res)
     except urllib.error.HTTPError as e:
         raise ApertusError(f"Gateway {e.code}: {e.read().decode(errors='replace')[:300]}") from e
     except urllib.error.URLError as e:
         raise ApertusError(f"Gateway unreachable: {e.reason}") from e
+    except (TimeoutError, OSError, ValueError) as e:  # read timeout, dropped connection, bad JSON
+        raise ApertusError(f"Gateway error: {type(e).__name__}") from e
     return {
         "text": data["choices"][0]["message"].get("content") or "",
         "model": data.get("model", model),

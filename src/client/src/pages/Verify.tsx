@@ -62,7 +62,7 @@ export default function Verify() {
           try {
             const r = await api.scanCard(image)
             if (cancelled) return
-            if (r.found && r.valid && r.next === 'no_face') {
+            if (r.found && r.valid && (r.next === 'no_face' || r.next === 'registered')) {
               setCardNotice('No consent for face registration on this card. Please see reception.')
             } else if (r.found && r.valid) {
               setCardNotice(null)

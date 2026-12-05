@@ -54,7 +54,7 @@
     ],
     [
       "I locked myself out",
-      "staff"
+      "lost_key"
     ],
     [
       "Bitte rufen Sie jemanden vom Personal",
@@ -75,6 +75,14 @@
     [
       "blablabla",
       "unclear"
+    ],
+    [
+      "I can't find my key card anywhere",
+      "lost_key"
+    ],
+    [
+      "Ich habe meine Karte im Zimmer vergessen",
+      "lost_key"
     ]
   ],
   "guard": [

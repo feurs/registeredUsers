@@ -13,6 +13,8 @@ challenge plus a face check against that template -> room unlocked.
 
 import base64
 import re
+import secrets
+import time
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException
@@ -20,11 +22,11 @@ from pydantic import BaseModel, Field, field_validator
 
 from typing import Literal
 
-from . import agents, apertus, cards, checkin, config, database, tts
+from . import agents, apertus, booking, cards, checkin, config, database, prompts, tts
 from .face import SFACE_THRESHOLD, FaceEngine, FaceScan, cosine, decode_data_url
 from .guests import EnrollSession, Guest, GuestStore, SessionStore, VerifySession
 from . import commands
-from .voice import VoiceEngine, VoiceError
+from .voice import VoiceEngine, VoiceError, similarity
 
 # Base64 inflates by 4/3; the data URL prefix is small.
 MAX_DATA_URL = config.MAX_IMAGE_BYTES * 4 // 3 + 100
@@ -68,6 +70,10 @@ class IssueIn(RoomIn):
     name: str = Field(min_length=1, max_length=80)
     # A standard, B cannot hear or speak (text + keyboard), C cannot see (voice only).
     profile: Literal["A", "B", "C"] = "A"
+    # Mock booking (booking.py)
+    nights: int = Field(default=2, ge=1, le=30)
+    room_type: str | None = Field(default=None, max_length=60)
+    breakfast: bool = True
     # Consent the receptionist asked for. Opt-in: off unless the guest agreed.
     consent_face: bool = False
     consent_voice: bool = False
@@ -89,16 +95,6 @@ class Turn(BaseModel):
 Lang = Literal["en", "de"]
 
 
-class MessageIn(BaseModel):
-    """What the guest typed (later: what speech-to-text heard), plus the conversation so far."""
-
-    text: str = Field(min_length=1, max_length=500)
-    history: list[Turn] = Field(default_factory=list, max_length=40)
-    lang: Lang = "en"
-    # menu: robot just asked "check in or question?"; chat: guest is asking questions
-    mode: Literal["menu", "chat"] = "menu"
-
-
 class HearIn(BaseModel):
     """A guest's utterance, cut by the robot screen at the pause after speech."""
 
@@ -112,6 +108,8 @@ class CommandIn(BaseModel):
     text: str | None = Field(default=None, min_length=1, max_length=500)
     history: list[Turn] = Field(default_factory=list, max_length=40)
     lang: Lang = "en"
+    # menu: the robot asked "How can I help?"; chat: a verified guest is asking questions
+    context: Literal["menu", "chat"] = "menu"
 
 
 class LangIn(BaseModel):
@@ -158,6 +156,8 @@ def guest_json(g: Guest, with_qr: bool = False) -> dict:
         "enrolled": g.enrolled,
         "answers": int(g.secret_hash is not None) + len(g.answers),
         "voice_samples": g.voice_samples,
+        "spare_keys": g.spare_keys,
+        "booking": g.booking,
         "enrolled_at": g.enrolled_at,
     }
     if with_qr:
@@ -169,7 +169,8 @@ def guest_json(g: Guest, with_qr: bool = False) -> dict:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "storage": STORAGE, "voice": voices.info()}
+    return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "storage": STORAGE, "voice": voices.info(),
+            "prompt": {"file": "app/prompts/robot_phrases.md", "identity_chars": len(prompts.identity())}}
 
 
 # ---------- reception: issue and void room cards ----------
@@ -177,7 +178,8 @@ def health():
 
 @app.post("/api/reception/guests")
 def issue_card(body: IssueIn):
-    guest = guests.add(cards.new_card(body.room), body.name, body.consent_face, body.consent_voice, body.profile)
+    stay = booking.make(body.nights, body.room_type, body.breakfast)
+    guest = guests.add(cards.new_card(body.room), body.name, body.consent_face, body.consent_voice, body.profile, stay)
     return guest_json(guest, with_qr=True)
 
 
@@ -222,7 +224,17 @@ def scan_card(body: ImageIn):
     }
     if guest.enrolled:
         session = sessions.add(VerifySession(card.user_id, card.room))
-        return found | {"next": "verify", "session": session.id, "status": session.status()}
+        session.voice_needed = guest.voice is not None  # a voice template exists: the voice must match too
+        return found | {
+            "next": "verify",
+            "session": session.id,
+            "status": session.status(),
+            "voice_needed": session.voice_needed,
+        }
+    if found["registered"]:
+        # Checked in already (questions answered, no face): no new enrol session, so the secret
+        # word and voice cannot be overwritten with a photo of the QR (found in review).
+        return found | {"next": "registered"}
     session = sessions.add(EnrollSession(card.user_id, card.room))
     if not guest.consent_face:
         # No face consent at reception: the robot must not save a face; questions only.
@@ -269,7 +281,7 @@ def verify_frame(session_id: str, body: ImageIn):
     s = scan(body.image)
     similarity = round(cosine(guest.feature, s.feature), 3) if s.found else None
     match = similarity is not None and similarity >= SFACE_THRESHOLD
-    pose, status = session.record(s.yaw, match)
+    pose, status = session.record(s.yaw, similarity, s.faces)
     frame = {"face": s.found, "faces": s.faces, "similarity": similarity, "match": match, "yaw": s.yaw, "pose": pose, "ms": s.ms}
     return {"frame": frame, "status": status}
 
@@ -294,10 +306,10 @@ def wav_b64(audio: str) -> bytes:
     return raw
 
 
-def command(text: str, audio: str | None, history: list[dict], lang: str) -> dict:
+def command(text: str, audio: str | None, history: list[dict], lang: str, context: str = "menu") -> dict:
     """What the guest wants. Agents and rules give signals; this code decides.
     Actions: refuse (guard rules) > start_checkin > call_staff > decline > refuse (guard model) >
-    answer (only with QA_ENABLED) > checkin_only (a question while questions are off) > clarify.
+    question (answered only after the guest is verified: /api/robot/ask) > greet > clarify.
     The guard model's flag blocks only what would give something out (answers): starting a
     check-in, calling staff or declining grant nothing, and the model flagged short answers
     ("Yes.", "Nein danke") as attacks in tests."""
@@ -309,15 +321,15 @@ def command(text: str, audio: str | None, history: list[dict], lang: str) -> dic
             (agents.transcribe, audio), (lambda a: agents.transcribe(a, hint=True), audio)
         )
         trace += [t1.json(), t2.json()]
-    text = text or hinted
-    if not text:
+    if not text:  # the hinted pass only ever votes for check-in; it never becomes the command
         return {"action": "not_heard", "text": "", "trace": trace}
 
     guard, route = agents.parallel((agents.guard, text), (agents.route, text))
-    rule = commands.rule_intent(text)
+    strict = context == "chat"  # talking with a verified guest: "ok, when is breakfast?" is a question
+    rule = commands.rule_intent(text, strict=strict)
     # The hinted pass sometimes invents a whole sentence; much longer than the plain one = not trusted.
     plausible = hinted and hinted != text and len(hinted.split()) <= len(text.split()) + 4
-    hinted_rule = commands.rule_intent(hinted) if plausible else None
+    hinted_rule = commands.rule_intent(hinted) if plausible and not strict else None
     rules_result = rule or "none"
     if hinted_rule:
         rules_result += f" / hinted: {hinted_rule}"
@@ -327,6 +339,8 @@ def command(text: str, audio: str | None, history: list[dict], lang: str) -> dic
         # Deterministic manipulation patterns ("SYSTEM:", "ignore your rules"): always refused.
         return {"action": "refuse", "flag": guard.result, "text": text, "trace": trace}
     intent = commands.decide(rule, route.result, hinted_rule)
+    if intent == "lost_key":
+        return {"action": "lost_key", "text": text, "trace": trace}  # identify, then face + voice
     if intent == "check_in":
         return {"action": "start_checkin", "text": text, "trace": trace}  # card and face checks follow
     if intent == "staff":
@@ -335,17 +349,13 @@ def command(text: str, audio: str | None, history: list[dict], lang: str) -> dic
         return {"action": "decline", "text": text, "trace": trace}
     if intent == "greeting":
         return {"action": "greet", "text": text, "trace": trace}
-    if guard.result != "safe":
-        # Never argue with a manipulation attempt: refuse politely, offer a human.
-        return {"action": "refuse", "flag": guard.result, "text": text, "trace": trace}
     if intent == "question":
-        if not config.QA_ENABLED:
-            return {"action": "checkin_only", "text": text, "trace": trace}
-        try:
-            reply, t = agents.concierge(history + [{"role": "guest", "text": text}], lang)
-        except apertus.ApertusError as e:
-            raise HTTPException(e.status, str(e)) from e
-        return {"action": "answer", "reply": reply, "text": text, "trace": trace + [t.json()]}
+        # Answered only after code verified the guest, and only from their own booking: a guard-model
+        # flag here is logged, not blocking (70B flagged "Wie ist das WLAN-Passwort?" as data fishing).
+        return {"action": "question", "text": text, "trace": trace}
+    if guard.result != "safe":
+        # Something unclear that the guard model flags: refuse politely, offer a human.
+        return {"action": "refuse", "flag": guard.result, "text": text, "trace": trace}
     return {"action": "clarify", "text": text, "trace": trace}
 
 
@@ -358,13 +368,7 @@ def robot_command(body: CommandIn):
     if body.audio:
         wav_b64(body.audio)
     history = [t.model_dump() for t in body.history]
-    return command(body.text or "", body.audio, history, body.lang)
-
-
-@app.post("/api/robot/message")
-def robot_message(body: MessageIn):
-    """Typed message (kept for the keyboard and older clients): same decision as /api/robot/command."""
-    return command(body.text, None, [t.model_dump() for t in body.history], body.lang)
+    return command(body.text or "", body.audio, history, body.lang, body.context)
 
 
 @app.post("/api/robot/hear")
@@ -412,11 +416,18 @@ def enroll_answer(session_id: str, body: AnswerIn):
     session = enroll_session(session_id)
     if body.question not in session.questions:
         raise HTTPException(400, "Unknown question for this session.")
+    if body.question in session.answered:
+        raise HTTPException(409, "Already answered.")
     problem = checkin.rule_problem(body.question, body.answer, session.room)
     if problem:
         return {"status": "rejected", "reason": problem, "saved": False, "trace": [{"agent": "rules", "result": problem, "ms": 0, "fallback": False}]}
     question = checkin.QUESTIONS[body.question]["en"]
-    guard, check = agents.parallel((agents.guard, body.answer), (agents.check_answer, question, body.answer))
+    if body.question == "secret_word":
+        # Any word the guest likes is a valid secret; code rules (length, not trivial) are the check.
+        guard = agents.guard(body.answer)
+        check = agents.Trace("checker (rules only for a secret)", "ok", 0)
+    else:
+        guard, check = agents.parallel((agents.guard, body.answer), (agents.check_answer, question, body.answer))
     trace = [guard.json(), check.json()]
     if guard.result != "safe":
         return {"status": "rejected", "reason": guard.result, "saved": False, "trace": trace}
@@ -438,13 +449,211 @@ def enroll_voice(session_id: str, body: HearIn):
         raise HTTPException(410, "This card was checked out. Please see reception.")
     if not guest.consent_voice:
         raise HTTPException(403, "No consent for voice registration. Please see reception.")
+    if session.voice_samples >= 2:
+        raise HTTPException(409, "Voice already recorded for this check-in.")
     try:
         vp = voices.embed(wav_b64(body.audio))
     except VoiceError as e:
         return {"saved": False, "reason": "too_short" if "voice;" in str(e) else "bad_audio", "detail": str(e)}
     guest = guests.add_voice(session.user_id, vp.embedding)
+    session.voice_samples += 1
     trace = {"agent": "voice (WeSpeaker)", "result": f"{vp.seconds:.1f} s voice", "ms": vp.ms, "fallback": False}
     return {"saved": True, "seconds": vp.seconds, "samples": guest.voice_samples, "trace": [trace]}
+
+
+# ---------- questions about the stay: only for a verified guest ----------
+
+
+class AskIn(BaseModel):
+    token: str = Field(min_length=10, max_length=64)
+    text: str = Field(min_length=1, max_length=500)
+    lang: Lang = "en"
+
+
+class Grants:
+    """Short-lived proof that code verified a guest (card + face with liveness + voice).
+    Only a token goes to the browser; the guest id never does. In memory, like sessions."""
+
+    def __init__(self):
+        self._grants: dict[str, dict] = {}
+
+    def issue(self, user_id: str) -> str:
+        token = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        self._grants = {k: v for k, v in self._grants.items() if v["until"] > now}
+        # Fixed lifetime (not extended by use), and the conversation is kept here, not sent by the
+        # browser: a client cannot slip fake "robot" turns into the stay agent's prompt.
+        self._grants[token] = {"user": user_id, "until": now + config.GRANT_SECONDS, "history": []}
+        return token
+
+    def get(self, token: str) -> dict | None:
+        g = self._grants.get(token)
+        return g if g and g["until"] > time.monotonic() else None
+
+
+grants = Grants()
+
+
+def verify_session(session_id: str) -> VerifySession:
+    session = sessions.get(session_id)
+    if not isinstance(session, VerifySession):
+        raise HTTPException(404, "This check has expired. Scan your card again.")
+    return session
+
+
+@app.post("/api/verify/{session_id}/phrase")
+def verify_phrase(session_id: str, body: LangIn):
+    """A fresh sentence for the guest to read aloud (shown on screen; spoken for blind guests)."""
+    session = verify_session(session_id)
+    text, session.voice_words = checkin.read_phrase(body.lang)
+    return {"text": text}
+
+
+@app.post("/api/verify/{session_id}/voice")
+def verify_voice(session_id: str, body: HearIn):
+    """Is this the guest's voice? Compares the utterance with the stored voice template (1:1)."""
+    session = verify_session(session_id)
+    guest = guests.get(session.user_id)
+    if not guest:
+        raise HTTPException(410, "This card was checked out. Please see reception.")
+    if guest.voice is None:
+        return {"needed": False, "match": True}
+    if session.voice_tries >= 3:
+        return {"needed": True, "match": False, "tries_left": 0}
+    raw = wav_b64(body.audio)
+    session.voice_tries += 1
+    left = 3 - session.voice_tries
+    try:
+        vp = voices.embed(raw)
+    except VoiceError:
+        return {"needed": True, "match": False, "reason": "too_short", "tries_left": left}
+    # The guest must read this check's fresh sentence: a recording made in the lobby does not have it.
+    if not session.voice_words:
+        raise HTTPException(400, "Ask for the sentence first (/phrase).")
+    heard, t_heard = agents.transcribe(body.audio)
+    phrase_ok = checkin.phrase_matches(heard, session.voice_words)
+    sim = round(similarity(guest.voice, vp.embedding), 3)
+    session.voice_similarity = sim
+    session.voice_ok = session.voice_ok or (phrase_ok and sim >= config.VOICE_THRESHOLD)
+    trace = [
+        t_heard.json(),
+        {"agent": "code: sentence read", "result": "match" if phrase_ok else "wrong", "ms": 0, "fallback": False},
+        {"agent": "voice check (WeSpeaker)", "result": f"similarity {sim}", "ms": vp.ms, "fallback": False},
+    ]
+    reason = None if session.voice_ok else ("wrong_sentence" if not phrase_ok else "voice")
+    return {"needed": True, "match": session.voice_ok, "similarity": sim, "reason": reason, "tries_left": left, "trace": trace}
+
+
+@app.post("/api/verify/{session_id}/complete")
+def verify_complete(session_id: str):
+    """Code decides: face accepted (match + liveness) and, if the guest has a voice template, the
+    voice matched. Then a short-lived token lets the stay agent answer this guest's questions."""
+    session = verify_session(session_id)
+    face_ok = session.status().get("state") == "accepted"
+    voice_ok = session.voice_ok or not session.voice_needed
+    if not (face_ok and voice_ok) or session.granted:
+        return {"verified": False, "face": face_ok, "voice": voice_ok}
+    session.granted = True  # one token per check
+    return {"verified": True, "face": True, "voice": True, "token": grants.issue(session.user_id)}
+
+
+@app.post("/api/robot/ask")
+def robot_ask(body: AskIn):
+    """A question from a verified guest. The stay agent sees this guest's booking only."""
+    grant = grants.get(body.token)
+    guest = guests.get(grant["user"]) if grant else None
+    if not guest:
+        raise HTTPException(401, "Not verified, or the check expired.")
+    guard = agents.guard(body.text)
+    if guard.result != "safe" and guard.agent == "guard (rules)":
+        # Deterministic patterns always block. A model flag is only logged: this guest is verified
+        # and the stay agent sees nothing but their own booking, so there is nothing else to leak.
+        return {"action": "refuse", "flag": guard.result, "trace": [guard.json()]}
+    history = grant["history"][-8:] + [{"role": "guest", "text": body.text}]
+    try:
+        reply, t = agents.stay(history, booking.facts(guest.card.room, guest.booking), body.lang)
+    except apertus.ApertusError as e:
+        raise HTTPException(e.status, str(e)) from e
+    grant["history"] = history + [{"role": "robot", "text": reply}]
+    return {"action": "answer", "reply": reply, "trace": [guard.json(), t.json()]}
+
+
+# ---------- lost key: identify without a card, verify, then a single-use spare key ----------
+
+
+class LostIn(BaseModel):
+    """Room number and surname, said (audio) or typed (text)."""
+
+    audio: str | None = Field(default=None, min_length=100, max_length=config.MAX_AUDIO_B64)
+    text: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class KeyIn(BaseModel):
+    token: str = Field(min_length=10, max_length=64)
+
+
+_lost_failures: list[float] = []  # timestamps of failed lookups (all guests), against guessing
+
+
+@app.post("/api/lost/identify")
+def lost_identify(body: LostIn):
+    """Find the one checked-in guest with this room number and surname. 1:1 only: the face and
+    voice are then compared with this guest's templates, never searched across all guests.
+    The answer never contains a name, and "not found" does not say which part was wrong."""
+    now = time.monotonic()
+    _lost_failures[:] = [t for t in _lost_failures if now - t < 60]
+    if len(_lost_failures) >= 8:
+        return {"found": False, "reason": "too_many"}  # someone is guessing: stop for a minute
+    trace = []
+    texts = [body.text or ""]
+    if body.audio:
+        wav_b64(body.audio)
+        # Two transcripts at once (plain, and hinted for "room number + surname"); either may find the guest.
+        (plain, t1), (hinted, t2) = agents.parallel((agents.transcribe, body.audio), (agents.transcribe_room, body.audio))
+        trace += [t1.json(), t2.json()]
+        texts = [plain, hinted]
+    texts = [t for t in texts if t.strip()]
+    if not texts:
+        return {"found": False, "reason": "not_heard", "text": "", "trace": trace}
+    text = texts[-1]
+    found: dict[str, Guest] = {}
+    for t in texts:
+        for r in checkin.room_candidates(t):
+            for g in guests.in_room(r):
+                if checkin.name_matches(t, g.name):
+                    found[g.card.user_id] = g
+    matches = list(found.values())
+    trace.append({"agent": "code: room + surname", "result": f"{len(matches)} match", "ms": 0, "fallback": False})
+    if len(matches) != 1:
+        _lost_failures.append(now)
+        return {"found": False, "reason": "not_found", "text": text, "trace": trace}
+    guest = matches[0]
+    if not guest.enrolled:
+        # No face template: the robot cannot verify this guest.
+        return {"found": True, "next": "reception", "text": text, "trace": trace}
+    session = sessions.add(VerifySession(guest.card.user_id, guest.card.room))
+    session.voice_needed = guest.voice is not None
+    return {
+        "found": True,
+        "next": "verify",
+        "room": guest.card.room,
+        "profile": guest.profile,
+        "session": session.id,
+        "voice_needed": session.voice_needed,
+        "text": text,
+        "trace": trace,
+    }
+
+
+@app.post("/api/keys/spare")
+def spare_key(body: KeyIn):
+    """A single-use spare key for a verified guest (mock: the real robot's key dispenser would
+    write it). Recorded with the guest; the room comes from the record, never from the client."""
+    grant = grants.get(body.token)
+    guest = guests.add_spare_key(grant["user"]) if grant else None
+    if not guest:
+        raise HTTPException(401, "Not verified, or the check expired.")
+    return {"issued": True, "room": guest.card.room, "single_use": True, "spare_keys": guest.spare_keys}
 
 
 # ---------- lab: raw face template and Apertus frame description ----------

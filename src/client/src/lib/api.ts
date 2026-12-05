@@ -31,14 +31,29 @@ export type Guest = {
   enrolled_at: string | null
   /** Check-in questions answered at the robot (0-2). */
   answers: number
+  /** Single-use spare keys the robot handed out after a lost-key check (mock). */
+  spare_keys: number
   /** Voice samples averaged into the voice template (0 = none). */
   voice_samples: number
+  booking: Booking
   /** Signed card text and its QR code as a PNG data URL. */
   card: string
   qr: string
 }
 
 export type Consent = { face: boolean; voice: boolean }
+
+/** Mock booking (server booking.py). Empty for guests made before bookings existed. */
+export type Booking = Partial<{
+  check_in: string
+  nights: number
+  check_out: string
+  checkout_time: string
+  room_type: string
+  breakfast: boolean
+}>
+
+export const ROOM_TYPES = ['Single room', 'Double room, river view', 'Junior suite'] as const
 
 /** Head pose, from the person's point of view. */
 export type Pose = 'straight' | 'left' | 'right' | 'between' | 'none'
@@ -70,7 +85,9 @@ export type CardScan =
   | { found: false }
   | { found: true; valid: false; reason: string }
   | (ValidCard & { next: 'enroll'; session: string })
-  | (ValidCard & { next: 'verify'; session: string; status: VerifyStatus })
+  | (ValidCard & { next: 'verify'; session: string; status: VerifyStatus; voice_needed: boolean })
+  /** Checked in already, without a face template: nothing to enrol, nothing to verify a face with. */
+  | (ValidCard & { next: 'registered' })
   /** Valid card, but the guest did not agree to face registration at reception. */
   | (ValidCard & { next: 'no_face'; session: string })
 
@@ -87,9 +104,24 @@ export type GuardFlag = 'injection' | 'social_engineering' | 'data_fishing'
 /** What the code decided from the guest's command (rules + listener, guard and router agents). */
 export type RobotReply = { trace: AgentTrace[]; text: string } & (
   | { action: 'refuse'; flag: GuardFlag }
-  | { action: 'call_staff' | 'start_checkin' | 'clarify' | 'decline' | 'checkin_only' | 'not_heard' | 'greet' }
-  | { action: 'answer'; reply: string }
+  | {
+      action: 'call_staff' | 'start_checkin' | 'clarify' | 'decline' | 'question' | 'not_heard' | 'greet' | 'lost_key'
+    }
 )
+
+/** Answer to a verified guest's question (stay agent), or a refusal by the guard. */
+export type AskReply = { trace: AgentTrace[] } & (
+  { action: 'answer'; reply: string } | { action: 'refuse'; flag: GuardFlag }
+)
+
+export type VoiceCheck = {
+  needed: boolean
+  match: boolean
+  similarity?: number
+  tries_left?: number
+  reason?: string
+  trace?: AgentTrace[]
+}
 
 export type VoiceResult =
   | { saved: true; seconds: number; samples: number; trace: AgentTrace[] }
@@ -140,13 +172,20 @@ async function request<T>(path: string, body?: unknown, method = body === undefi
 export const api = {
   health: () => request<Health>('/api/health'),
   embed: (image: string) => request<FaceResult>('/api/face/embed', { image }),
-  issueCard: (name: string, room: string, consent: Consent, profile: Profile = 'A') =>
+  issueCard: (
+    name: string,
+    room: string,
+    consent: Consent,
+    profile: Profile = 'A',
+    stay: { nights?: number; room_type?: string; breakfast?: boolean } = {},
+  ) =>
     request<Guest>('/api/reception/guests', {
       name,
       room,
       profile,
       consent_face: consent.face,
       consent_voice: consent.voice,
+      ...stay,
     }),
   guests: () => request<Guest[]>('/api/reception/guests'),
   checkOut: (userId: string) =>
@@ -157,13 +196,34 @@ export const api = {
   verifyFrame: (session: string, image: string) =>
     request<{ frame: VerifyFrame | null; status: VerifyStatus }>(`/api/verify/${session}/frame`, { image }),
   presence: (image: string) => request<Presence>('/api/presence', { image }),
-  robotMessage: (text: string, history: ChatTurn[], lang: Lang, mode: 'menu' | 'chat') =>
-    request<RobotReply>('/api/robot/message', { text, history, lang, mode }),
   /** Speech to text (Apertus audio input). Empty text = no clear speech. */
   hear: (audio: string) => request<{ text: string; trace: AgentTrace[] }>('/api/robot/hear', { audio }),
   /** The guest's command: spoken (base64 WAV) or typed. */
-  command: (input: { audio?: string; text?: string; history?: ChatTurn[]; lang: Lang }) =>
+  command: (input: { audio?: string; text?: string; history?: ChatTurn[]; lang: Lang; context?: 'menu' | 'chat' }) =>
     request<RobotReply>('/api/robot/command', input),
+  /** Questions about the stay: verify (face frames via verifyFrame, voice here), then ask with the token. */
+  /** Lost key: find the guest by room number + surname (said or typed), 1:1, no name in the answer. */
+  lostIdentify: (input: { audio?: string; text?: string }) =>
+    request<
+      { text?: string; trace?: AgentTrace[] } & (
+        | { found: false; reason: 'not_found' | 'not_heard' | 'too_many' }
+        | { found: true; next: 'reception' }
+        | { found: true; next: 'verify'; room: string; profile: Profile; session: string; voice_needed: boolean }
+      )
+    >('/api/lost/identify', input),
+  /** Mock key dispenser: a single-use spare key for the verified guest's room. */
+  spareKey: (token: string) =>
+    request<{ issued: boolean; room: string; single_use: boolean; spare_keys: number }>('/api/keys/spare', { token }),
+  /** A fresh sentence to read aloud for the voice check. */
+  verifyPhrase: (session: string, lang: Lang) => request<{ text: string }>(`/api/verify/${session}/phrase`, { lang }),
+  verifyVoice: (session: string, audio: string) => request<VoiceCheck>(`/api/verify/${session}/voice`, { audio }),
+  verifyComplete: (session: string) =>
+    request<{ verified: boolean; face: boolean; voice: boolean; token?: string }>(
+      `/api/verify/${session}/complete`,
+      {},
+    ),
+  /** The conversation is kept on the server with the token; only the new question is sent. */
+  ask: (token: string, text: string, lang: Lang) => request<AskReply>('/api/robot/ask', { token, text, lang }),
   enrollVoice: (session: string, audio: string) => request<VoiceResult>(`/api/enroll/${session}/voice`, { audio }),
   enrollQuestions: (session: string, lang: Lang) =>
     request<{ questions: Question[]; trace: AgentTrace[] }>(`/api/enroll/${session}/questions`, { lang }),

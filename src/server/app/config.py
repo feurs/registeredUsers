@@ -63,15 +63,31 @@ TTS_MAX_CHARS = 400
 # Robot screen: the robot wakes up when a face at least this wide (share of the frame width)
 # is in view. About 0.10 is 1.2-1.5 m from a laptop webcam; raise it if passers-by wake it.
 PRESENCE_MIN_FACE = float(os.environ.get("PRESENCE_MIN_FACE", 0.10))
-# Model for the robot's small talk. 8B answers in well under a second.
-ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "apertus-v1-5-8b")
+# Models per agent (all switchable in .env.local). At night on 5 Dec the shared gateway answered
+# 70B in ~0.5 s and 8B in 2-5 s, while 8B transcribed speech better: so 8B listens, 70B thinks.
+# Router, guard, checker, interviewer:
+ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "apertus-v1-5-70b")
+# The stay agent (answers a verified guest's questions):
+STAY_MODEL = os.environ.get("STAY_MODEL", "apertus-v1-5-70b")
+# Seconds to wait for Apertus before giving up (the robot then says it cannot answer).
+APERTUS_TIMEOUT = float(os.environ.get("APERTUS_TIMEOUT", 20))
 # The guard agent can run on a different model (e.g. 70B) if 8B misses too many attacks.
 GUARD_MODEL = os.environ.get("GUARD_MODEL", ROBOT_MODEL)
 # Speech to text: Apertus v1.5 audio input. 8B was as accurate as 70B on our test phrases, and faster.
 LISTENER_MODEL = os.environ.get("LISTENER_MODEL", "apertus-v1-5-8b")
 # Voice template: WeSpeaker ResNet34 (VoxCeleb2, CC BY 4.0), ONNX, in MODELS_DIR.
 VOICE_MODEL = MODELS_DIR / os.environ.get("VOICE_MODEL", "voxceleb_resnet34_LM.onnx")
-# Answering hotel questions is switched off for now: the robot offers check-in only.
-QA_ENABLED = os.environ.get("QA_ENABLED", "").lower() in ("1", "true", "yes")
+# Voice check: cosine similarity of WeSpeaker embeddings that counts as the same voice.
+# Piper test voices: same 0.68-0.86, other 0.05-0.12. Not yet measured on real people.
+VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", 0.45))
+# How long a verified guest may keep asking questions without a new check (seconds).
+GRANT_SECONDS = int(os.environ.get("GRANT_SECONDS", 120))  # fixed, not extended by use
+# Liveness: turned-head frames must still match the guest (lower bar than straight frames, since
+# SFace is less sure on a turned face). Without it, a photo for the straight steps and someone
+# else's head for the turns passed (found in review).
+SFACE_THRESHOLD = 0.363  # same as face.SFACE_THRESHOLD (OpenCV recommendation)
+VERIFY_TURN_MIN_SIM = float(os.environ.get("VERIFY_TURN_MIN_SIM", 0.25))
+# This many frames in a row with no face after the first step restart the challenge.
+VERIFY_GAP_FRAMES = int(os.environ.get("VERIFY_GAP_FRAMES", 4))
 # Base64 WAV from the robot screen: 16 kHz mono 16-bit, at most ~30 s.
 MAX_AUDIO_B64 = 1_400_000
