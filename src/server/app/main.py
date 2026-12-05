@@ -414,15 +414,20 @@ def verify_frame(session_id: str, body: ImageIn):
 
 def pick_by_face(session: VerifySession, s) -> None:
     """Lost card: the first straight-ahead frame with exactly one face that matches a guest of the
-    room picks that guest (the best match). Every later frame is compared with this guest only."""
+    room picks that guest (the best match). Every later frame is compared with this guest only.
+    Open search (room not remembered, all guests): the best match must also lead the second best by
+    LOST_OPEN_MARGIN, since a false match grows with the number of guests compared."""
     if not (s.found and s.faces == 1 and s.yaw is not None and abs(s.yaw) <= config.YAW_FIRST):
         return
     scored = [(cosine(g.feature, s.feature), g) for uid in session.candidates if (g := guests.get(uid)) and g.enrolled]
     if not scored:
         return
-    sim, g = max(scored, key=lambda x: x[0])
+    scored.sort(key=lambda x: x[0], reverse=True)
+    sim, g = scored[0]
     if sim < SFACE_THRESHOLD:
         return
+    if session.open_search and len(scored) > 1 and sim - scored[1][0] < config.LOST_OPEN_MARGIN:
+        return  # two guests look alike to SFace: pick nobody, the check times out
     session.user_id, session.room = g.card.user_id, g.card.room
     session.voice_needed = g.voice is not None and g.profile != "B"
     session.question_needed = not session.voice_needed  # type B, or no voice template
@@ -949,19 +954,26 @@ def lost_identify(body: LostIn):
     """Lost card, step 1: the room number (said or typed). Then the face with liveness, compared only
     with the checked-in guests of that room; the matching face picks the guest (verify_frame). No
     booking question here: the person is identified by face and voice. A face check starts whatever
-    the room, so the reply never tells whether a room is occupied."""
+    the room, so the reply never tells whether a room is occupied.
+    A guest who does not remember the room ("I don't know"): the face is compared with every
+    checked-in guest instead (open search, stricter pick). A room number said as well wins."""
     if _too_many():
         return {"next": None, "reason": "too_many"}
     texts, trace = _heard(body, agents.transcribe_room)
     if not texts:
         return {"next": None, "reason": _not_heard(trace), "text": "", "trace": trace}
     rooms = {r for t in texts for r in checkin.room_candidates(t)}
+    if not rooms and any(checkin.forgot_room(t) for t in texts):
+        candidates = [g.card.user_id for g in guests.all() if g.enrolled]
+        session = sessions.add(VerifySession("", "", candidates=candidates, open_search=True))
+        trace.append({"agent": "code: room number", "result": "not remembered: face check, all guests", "ms": 0, "fallback": False})
+        return {"next": "verify", "session": session.id, "open_search": True, "text": texts[-1], "trace": trace}
     if not rooms:
         return {"next": None, "reason": "no_room", "text": texts[-1], "trace": trace}
     candidates = [g.card.user_id for r in sorted(rooms) for g in guests.in_room(r) if g.enrolled]
     session = sessions.add(VerifySession("", "", candidates=candidates))
     trace.append({"agent": "code: room number", "result": "face check", "ms": 0, "fallback": False})
-    return {"next": "verify", "session": session.id, "text": texts[-1], "trace": trace}
+    return {"next": "verify", "session": session.id, "open_search": False, "text": texts[-1], "trace": trace}
 
 
 @app.post("/api/verify/{session_id}/question")

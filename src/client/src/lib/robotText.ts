@@ -99,8 +99,9 @@ const en = {
   // script 6-9
   lostAsk: "Sure, I'll help after a quick check. What is your room number?",
   lostAskTyped: "Sure, I'll help after a quick check. Please type your room number.",
-  lostRoomAgain: 'Sorry, which room number?',
+  lostRoomAgain: "Sorry, which room number? If you don't remember it, just say so.",
   lostThanks: 'Thank you.',
+  lostNoRoom: "No problem, I'll find you by your face. Please look at the camera.",
   // script 16.2
   lostNotFound:
     "I'm sorry, I couldn't find a matching active guest record. Please request assistance from our reception staff.",
@@ -234,8 +235,9 @@ const de: Text = {
   maxAttempts: 'Die maximale Zahl an Prüfversuchen ist erreicht. Bitte warten Sie auf unser Rezeptionsteam.',
   lostAsk: 'Gern, ich helfe nach einer kurzen Prüfung. Wie ist Ihre Zimmernummer?',
   lostAskTyped: 'Gern, ich helfe nach einer kurzen Prüfung. Bitte tippen Sie Ihre Zimmernummer.',
-  lostRoomAgain: 'Entschuldigung, welche Zimmernummer?',
+  lostRoomAgain: 'Entschuldigung, welche Zimmernummer? Wenn Sie sie nicht wissen, sagen Sie es einfach.',
   lostThanks: 'Danke.',
+  lostNoRoom: 'Kein Problem, ich finde Sie über Ihr Gesicht. Bitte schauen Sie in die Kamera.',
   lostNotFound: 'Ich habe leider keinen passenden aktiven Gast gefunden. Bitte wenden Sie sich an unser Rezeptionsteam.',
   cardReactivated: (room: string) => `Danke, Sie sind es. Ihre Zimmerkarte für Zimmer ${room} wurde reaktiviert.`,
   info: (answer: string) => `Gern. ${answer}`,

@@ -137,6 +137,9 @@ GRANT_SECONDS = int(os.environ.get("GRANT_SECONDS", 120))  # fixed, not extended
 # SFace is less sure on a turned face). Without it, a photo for the straight steps and someone
 # else's head for the turns passed (found in review).
 SFACE_THRESHOLD = 0.363  # same as face.SFACE_THRESHOLD (OpenCV recommendation)
+# Lost card without a room number: the face is compared with every checked-in guest. The best match
+# must lead the second best by this much, else the frame picks nobody (look-alikes stay unpicked).
+LOST_OPEN_MARGIN = float(os.environ.get("LOST_OPEN_MARGIN", 0.05))
 VERIFY_TURN_MIN_SIM = float(os.environ.get("VERIFY_TURN_MIN_SIM", 0.25))
 # This many frames in a row with no face after the first step restart the challenge.
 VERIFY_GAP_FRAMES = int(os.environ.get("VERIFY_GAP_FRAMES", 4))

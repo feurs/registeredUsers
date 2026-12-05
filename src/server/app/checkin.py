@@ -197,6 +197,18 @@ def room_candidates(text: str) -> set[str]:
     return {r.upper() for r in out}
 
 
+_FORGOT_ROOM = re.compile(
+    r"\b(don t|dont|do not|can t|cant|cannot|couldn t) (remember|know|recall)\b|\bforg[eo]t|\bno idea\b"
+    r"|\bnot sure\b|\bvergessen\b|\bweiss (es |ich )?nicht\b|\bweis (es |ich )?nicht\b|\bkeine ahnung\b"
+    r"|\berinnere mich nicht\b|\bnicht (mehr )?sicher\b"
+)
+
+
+def forgot_room(text: str) -> bool:
+    """The guest says they do not know their room number: "I don't remember", "ich weiss es nicht"."""
+    return bool(_FORGOT_ROOM.search(normalise(text)))
+
+
 def name_matches(text: str, full_name: str) -> bool:
     """The surname (last word of the name, without notes in brackets) is in what the guest said."""
     import difflib

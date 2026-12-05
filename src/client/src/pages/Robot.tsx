@@ -477,8 +477,8 @@ export default function Robot() {
     say(T().wifiAsk)
   }
 
-  /** Lost card: no card, so the guest says or types the room number; then the face (compared with that
-   *  room's guests only) and the voice, or one booking question for a guest who cannot speak (type B). */
+  /** Lost card: no card, so the guest says or types the room number (or that they don't remember it:
+   *  then every checked-in guest); then the face (compared with that room's guests only) and the voice, or one booking question for a guest who cannot speak (type B). */
   const startLostKey = () => {
     pending.current = null
     purpose.current = 'key'
@@ -506,7 +506,7 @@ export default function Robot() {
         if (r.next === 'verify') {
           voiceOk.current = false // known only once the face has picked the guest
           lastStep.current = -1
-          say(tt.lostThanks)
+          say(r.open_search ? tt.lostNoRoom : tt.lostThanks) // open_search: no room remembered, all guests
           setScene({ kind: 'qface', session: r.session, voiceNeeded: false, questionNeeded: false, status: null })
         } else if (r.reason === 'unavailable') say(tt.techRetry)
         else if (r.reason === 'not_heard') say(tt.didntHear)
@@ -1459,7 +1459,7 @@ export default function Robot() {
               className="devsay__input"
               value={devText}
               onChange={(e) => setDevText(e.target.value)}
-              placeholder={scene.kind === 'lostid' ? 'e.g. room two one four' : 'Any phrase, e.g. an answer'}
+              placeholder={scene.kind === 'lostid' ? "e.g. room two one four, or I don't remember" : 'Any phrase, e.g. an answer'}
               aria-label="Phrase to say"
             />
             <button type="submit" className="robotpage__agents-btn" disabled={devBusy || !devText.trim()}>
