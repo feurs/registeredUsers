@@ -1,48 +1,60 @@
-"""Robot check-in: the two questions a guest answers when registering with the robot.
+"""Robot check-in and lost key: questions about the guest's own booking.
 
-Code picks the questions; the interviewer agent only phrases them. The answers become a
-knowledge factor for night verification, and later (with voice consent) the spoken answers
-will also give the voice sample. Nothing here is written to disk.
-
-- secret_word: stored only as a salted SHA-256 hash of a normalised form, checked exactly.
-- the second answer: kept as normalised text in memory, because at night the verifier agent
-  must match it loosely ("Zurich" = "Zürich, by train"). Deleted at checkout.
+Code picks the questions and checks the answers against the booking (booking.py); no model
+decides. The robot asks two of them at check-in, before any face is saved, and one after the
+room number when a key is lost. The answers are not stored: the booking already holds the facts.
+Questions alone never open a door: face (and voice) still follow.
 """
 
+import difflib
 import hashlib
 import hmac
 import random
 import re
 import secrets
 import unicodedata
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 QUESTIONS = {
-    "secret_word": {
-        "en": "Please choose a secret word for your stay. If you ever need help at night, I will ask you for it.",
-        "de": "Bitte wählen Sie ein geheimes Wort für Ihren Aufenthalt. Wenn Sie nachts Hilfe brauchen, frage ich Sie danach.",
+    "phone_last2": {
+        "en": "What are the last two digits of your phone number?",
+        "de": "Wie lauten die letzten zwei Ziffern Ihrer Telefonnummer?",
     },
-    "travel_from": {
-        "en": "Which city did you travel from to Basel?",
-        "de": "Aus welcher Stadt sind Sie nach Basel gereist?",
+    "country": {
+        "en": "Which country did you travel from?",
+        "de": "Aus welchem Land sind Sie angereist?",
     },
-    "favourite_dish": {
-        "en": "What is your favourite dish?",
-        "de": "Was ist Ihr Lieblingsgericht?",
+    "party_size": {
+        "en": "How many people are in your booking?",
+        "de": "Für wie viele Personen ist Ihre Buchung?",
     },
-    "favourite_place": {
-        "en": "What is a place you love to visit?",
-        "de": "Welchen Ort besuchen Sie besonders gern?",
+    "check_out": {
+        "en": "On which day do you check out?",
+        "de": "An welchem Tag reisen Sie ab?",
     },
 }
-# Asked word for word: Apertus phrasing once turned "your stay" into "my stay" in German.
-FIXED_TEXT = {"secret_word"}
-SECOND = ("travel_from", "favourite_dish", "favourite_place")
 MAX_ANSWER = 80
+# The booking field each question is checked against.
+FIELD = {"phone_last2": "phone", "country": "country", "party_size": "guests", "check_out": "check_out"}
 
 
-def pick() -> list[str]:
-    """The secret word, plus one random open question (an impostor cannot prepare for it)."""
-    return ["secret_word", random.choice(SECOND)]
+def available(booking: dict) -> list[str]:
+    """Questions this booking can answer (older test guests may lack phone or country)."""
+    out = []
+    for q, f in FIELD.items():
+        v = booking.get(f)
+        if q == "phone_last2":
+            v = len(re.sub(r"\D", "", str(v or ""))) >= 2
+        if v:
+            out.append(q)
+    return out
+
+
+def pick(booking: dict, n: int = 2) -> list[str]:
+    """`n` random questions about this booking (an impostor cannot prepare for all four)."""
+    qs = available(booking)
+    return random.sample(qs, min(n, len(qs)))
 
 
 def normalise(text: str) -> str:
@@ -53,21 +65,7 @@ def normalise(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", t).strip()
 
 
-def rule_problem(question_id: str, answer: str, room: str) -> str | None:
-    """Checks code can do without a model. Returns a reason code or None."""
-    a = normalise(answer)
-    if not a:
-        return "empty"
-    if question_id == "secret_word":
-        if len(a.split()) > 4:
-            return "too_long"
-        if len(a.replace(" ", "")) < 3:
-            return "too_short"
-        if a.replace(" ", "") in {room.lower(), "password", "passwort", "secret", "geheim", "1234", "123456"}:
-            return "too_easy"
-    return None
-
-
+# Old check-ins kept a secret word (hash only). Still read by the guest stores; no longer asked.
 def hash_secret(answer: str, salt: bytes) -> bytes:
     return hashlib.sha256(salt + normalise(answer).encode()).digest()
 
@@ -122,14 +120,16 @@ _ONES = {
     "eight": 8, "acht": 8, "nine": 9, "neun": 9, "ten": 10, "zehn": 10, "eleven": 11, "elf": 11, "twelve": 12,
     "zwoelf": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
     "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
-    "ninety": 90,
+    "ninety": 90, "zwanzig": 20, "dreissig": 30, "vierzig": 40, "fuenfzig": 50, "sechzig": 60, "siebzig": 70,
+    "achtzig": 80, "neunzig": 90,
 }
+_DE_COMPOUND = re.compile(r"\b([a-z]+?)und(zwanzig|dreissig|vierzig|fuenfzig|sechzig|siebzig|achtzig|neunzig)\b")
 
 
 def room_candidates(text: str) -> set[str]:
     """Room numbers a guest may have said or typed: "214", "room 2-14", "two one four",
     "two hundred and fourteen". Matched against real rooms afterwards, so extra guesses are harmless."""
-    t = normalise(text)
+    t = _DE_COMPOUND.sub(r"\2 \1", normalise(text))  # "sechsundsechzig" -> "sechzig sechs"
     out = set(re.findall(r"\b[a-z]?\d{1,4}[a-z]?\b", t))
     words = t.split()
     digits = "".join(str(_ONES[w]) for w in words if w in _ONES and _ONES[w] < 10)
@@ -160,3 +160,156 @@ def name_matches(text: str, full_name: str) -> bool:
         return False
     surname = normalise(name[-1])
     return any(difflib.SequenceMatcher(None, surname, w).ratio() >= 0.8 for w in normalise(text).split() if len(w) >= 3)
+
+
+# ---------- answers about the booking (code only) ----------
+
+_COUNTRIES = {
+    "ch": "switzerland schweiz suisse svizzera swiss",
+    "de": "germany deutschland",
+    "at": "austria oesterreich",
+    "fr": "france frankreich",
+    "it": "italy italien italia",
+    "es": "spain spanien espana",
+    "pt": "portugal",
+    "gb": "united kingdom uk england great britain britain grossbritannien vereinigtes koenigreich scotland schottland wales",
+    "ie": "ireland irland",
+    "us": "united states usa us america amerika vereinigte staaten",
+    "ca": "canada kanada",
+    "nl": "netherlands niederlande holland",
+    "be": "belgium belgien",
+    "lu": "luxembourg luxemburg",
+    "pl": "poland polen",
+    "cz": "czech republic czechia tschechien",
+    "sk": "slovakia slowakei",
+    "hu": "hungary ungarn",
+    "ua": "ukraine",
+    "ro": "romania rumaenien",
+    "gr": "greece griechenland",
+    "tr": "turkey tuerkei turkiye",
+    "se": "sweden schweden",
+    "no": "norway norwegen",
+    "dk": "denmark daenemark",
+    "fi": "finland finnland",
+    "cn": "china",
+    "jp": "japan",
+    "kr": "korea south korea suedkorea",
+    "in": "india indien",
+    "br": "brazil brasilien",
+    "au": "australia australien",
+    "il": "israel",
+}
+# Multi-word names stay one entry ("united states"); single names are matched as whole words.
+_COUNTRY_NAMES = {
+    name: code
+    for code, names in _COUNTRIES.items()
+    for name in re.findall(r"united kingdom|great britain|vereinigtes koenigreich|united states|vereinigte staaten|"
+                           r"czech republic|south korea|[a-z]+", names)
+}
+
+
+def _countries(text: str) -> set[str]:
+    t = f" {normalise(text)} "
+    found = {code for name, code in _COUNTRY_NAMES.items() if f" {name} " in t}
+    if not found:  # a small slip of speech-to-text ("Germani", "Schwiez")
+        for w in t.split():
+            close = difflib.get_close_matches(w, [n for n in _COUNTRY_NAMES if " " not in n and len(n) > 4], n=1, cutoff=0.82)
+            if close:
+                found.add(_COUNTRY_NAMES[close[0]])
+    return found
+
+
+def _numbers(text: str) -> set[int]:
+    return {int(c) for c in room_candidates(text) if c.isdigit()}
+
+
+_EN_ORD = ("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth "
+           "fifteenth sixteenth seventeenth eighteenth nineteenth twentieth").split()
+_DE_NUM = ("ein zwei drei vier fuenf sechs sieben acht neun zehn elf zwoelf dreizehn vierzehn fuenfzehn sechzehn "
+           "siebzehn achtzehn neunzehn zwanzig").split()
+_EN_TENS = {20: "twenty", 30: "thirty"}
+
+
+def _day_words() -> dict[str, int]:
+    """Spoken days of the month, EN and DE ordinals and cardinals: "seventh", "twenty first", "siebten"."""
+    out: dict[str, int] = {}
+    for n in range(1, 32):
+        if n <= 20:
+            out[_EN_ORD[n - 1]] = n
+        else:
+            tens, one = divmod(n, 10)
+            out[f"{_EN_TENS[tens * 10]} {_EN_ORD[one - 1]}" if one else "thirtieth"] = n
+        base = _DE_NUM[n - 1] if n <= 20 else (
+            ("dreissig" if n >= 30 else "zwanzig") if n % 10 == 0 else f"{_DE_NUM[n % 10 - 1]}und{'dreissig' if n > 30 else 'zwanzig'}"
+        )
+        stem = {1: "ers", 3: "drit", 7: "sieb", 8: "ach"}.get(n, base + ("s" if n >= 20 else ""))
+        for end in ("te", "ten", "ter", "tes", "tem"):
+            out[stem + end] = n
+        out[base] = n
+    out["eins"] = 1
+    return out
+
+
+_DAY_WORDS = _day_words()
+_WEEKDAYS = {w: i for i, ws in enumerate(
+    [("monday", "montag"), ("tuesday", "dienstag"), ("wednesday", "mittwoch"), ("thursday", "donnerstag"),
+     ("friday", "freitag"), ("saturday", "samstag", "sonnabend"), ("sunday", "sonntag")]) for w in ws}
+_MONTHS = {w: i + 1 for i, ws in enumerate(
+    [("january", "januar", "jan"), ("february", "februar", "feb"), ("march", "maerz", "mar"), ("april", "apr"),
+     ("may", "mai"), ("june", "juni", "jun"), ("july", "juli", "jul"), ("august", "aug"),
+     ("september", "sep", "sept"), ("october", "oktober", "oct", "okt"), ("november", "nov"),
+     ("december", "dezember", "dec", "dez")]) for w in ws}
+_RELATIVE = {"today": 0, "heute": 0, "tomorrow": 1, "morgen": 1, "day after tomorrow": 2, "uebermorgen": 2}
+
+
+def _date_matches(text: str, out: date, today: date | None = None) -> bool:
+    t = f" {normalise(text)} "
+    today = today or datetime.now(ZoneInfo("Europe/Zurich")).date()
+    days = {int(d) for d in re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\b", t) if 1 <= int(d) <= 31}
+    days |= {n for w, n in _DAY_WORDS.items() if f" {w} " in t}
+    months = {n for w, n in _MONTHS.items() if f" {w} " in t}
+    weekdays = {n for w, n in _WEEKDAYS.items() if f" {w} " in t}
+    relative = {n for w, n in sorted(_RELATIVE.items(), key=lambda x: -len(x[0])) if f" {w} " in t}
+    if " day after tomorrow " in t:
+        relative.discard(1)
+    if months and out.month not in months:
+        return False
+    hits = [out.day in days, out.weekday() in weekdays, (out - today).days in relative]
+    # Something said must fit, and nothing said may contradict it.
+    wrong = (days and out.day not in days and not months) or (weekdays and out.weekday() not in weekdays)
+    return any(hits) and not wrong
+
+
+def _party_matches(text: str, n: int) -> bool:
+    t = f" {normalise(text)} "
+    said = _numbers(text)
+    if re.search(r" (alone|allein|alleine|just me|only me|nur ich|myself|single) ", t):
+        said.add(1)
+    if re.search(r" (both of us|the two of us|we two|zu zweit|wir beide|couple|my (wife|husband|partner)) ", t):
+        said.add(2)
+    return n in said and len(said) <= 2
+
+
+def _phone_matches(text: str, last2: str) -> bool:
+    nums = {c for c in room_candidates(text) if c.isdigit()}
+    if not nums or len(nums) > 3:  # a list of guesses does not count
+        return False
+    return any(c[-2:].zfill(2) == last2 for c in nums)
+
+
+def answer_matches(question_id: str, answer: str, booking: dict) -> bool:
+    """Does the answer fit this booking? Loose about how it is said, strict about the fact."""
+    value = booking.get(FIELD.get(question_id, ""), "")
+    if not value or not normalise(answer):
+        return False
+    if question_id == "phone_last2":
+        digits = re.sub(r"\D", "", str(value))
+        return len(digits) >= 2 and _phone_matches(answer, digits[-2:])
+    if question_id == "country":
+        want = _countries(str(value)) or {normalise(str(value))}
+        return bool(want & _countries(answer)) or normalise(str(value)) == normalise(answer)
+    if question_id == "party_size":
+        return _party_matches(answer, int(value))
+    if question_id == "check_out":
+        return _date_matches(answer, date.fromisoformat(str(value)))
+    return False

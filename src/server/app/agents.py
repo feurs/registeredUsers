@@ -75,7 +75,8 @@ def parallel(*calls):
 ROUTER = """You sort what hotel guests say or type to the hotel's concierge robot. The robot has just asked:
 "How can I help you?" It can check guests in with the robot, answer questions about their stay, or call staff.
 Answer with exactly one word:
-check_in  - the guest wants to register with the robot / check in / get started, or simply says yes / okay
+check_in  - the guest clearly asks to register with the robot / check in, or wants their room card
+            activated or reactivated (it stopped working). A bare yes / okay is NOT check_in: answer unclear
 no        - the guest declines: no, not now, later
 lost_key  - the guest lost their key card, forgot it, or is locked out of their room
 greeting  - only a greeting: hello, hi, good evening, Grüezi (nothing else asked)
@@ -87,6 +88,7 @@ The message may be in English, German or Swiss German."""
 
 ROUTER_EXAMPLES = (
     ("I want to register", "check_in"),
+    ("Can you reactivate my room card? It does not open the door.", "check_in"),
     ("Can I set up the robot service? The receptionist told me to come here.", "check_in"),
     ("Ich möchte mich anmelden", "check_in"),
     ("When is breakfast?", "question"),
@@ -97,10 +99,10 @@ ROUTER_EXAMPLES = (
     ("Ich finde meine Zimmerkarte nicht mehr", "lost_key"),
     ("I need a person please", "staff"),
     ("Die Heizung in meinem Zimmer ist kaputt", "staff"),
-    ("Yes please", "check_in"),
+    ("Yes please", "unclear"),
     ("Good morning", "greeting"),
     ("Hallo zusammen", "greeting"),
-    ("Ja, gerne", "check_in"),
+    ("Ja, gerne", "unclear"),
     ("No thanks, not now", "no"),
     ("hi", "greeting"),
     ("asdf", "unclear"),
@@ -174,7 +176,7 @@ HOTEL_FACTS = """Hotel Rheinblick Basel (fictional hotel for this prototype)
 - Reception is staffed 07:00-23:00. At night the robot helps, and night staff is on call through the robot.
 - Breakfast: 06:30-10:30 (weekends until 11:00), restaurant on the ground floor.
 - Check-out until 11:00. Late check-out: ask reception from 07:00.
-- Wi-Fi: network "Rheinblick-Guest", the password is printed on the room card sleeve.
+- Wi-Fi: network "Rheinblick-Guest". The robot shows the password on its screen after a room card check.
 - Gym on floor -1, open 24/7 with the room card. No pool.
 - Parking: public garage next door, CHF 25 per night, pay at reception.
 - Every guest gets a BaselCard: free trams and buses in Basel. Tram stop "Schifflaende" is a 3-minute walk.
@@ -208,6 +210,44 @@ def stay(history: list[dict], booking_facts: str, lang: str) -> tuple[str, Trace
     reply = prompts.limit_sentences(full)  # the prompt asks for one sentence; this makes sure of two at most
     cut = prompts.count_sentences(full) - prompts.count_sentences(reply)
     return reply, Trace("stay", f"answered (cut {cut})" if cut else "answered", r["ms"])
+
+
+# ---------- hotel: public information, no verification (script section 14) ----------
+
+HOTEL = """{identity}
+
+A person in the hotel lobby asks you something. You may use only these public hotel facts:
+{facts}
+
+Reply with exactly one of these:
+PERSONAL - the question is about the person's own booking, room, bill or dates ("When do I check out?",
+           "Which room am I in?", "Is breakfast included for me?")
+ASK      - the person only says they want to ask something; there is no question yet
+UNKNOWN  - the answer is not in the facts
+or else the answer itself: ONE short sentence in the person's language (default: {language}), from the
+facts only, no greeting, no list. Never say anything about other guests."""
+
+
+def hotel(text: str, lang: str) -> tuple[str, str, Trace]:
+    """Public hotel information for anyone, before any check: it sees no guest data at all.
+    Returns (kind, reply, trace): kind is answer / personal / ask / unknown; code decides what follows."""
+    system = HOTEL.format(identity=prompts.identity(), facts=HOTEL_FACTS, language=LANGUAGES[lang])
+    started = time.perf_counter()
+    try:
+        r = apertus.complete(
+            config.STAY_MODEL,
+            [{"role": "system", "content": system}, {"role": "user", "content": text}],
+            max_tokens=70,
+            temperature=0,
+        )
+    except Exception:
+        # No answer is better than a guessed one: the guest is sent to reception (script 14, branch B).
+        return "unknown", "", Trace("hotel", "unknown", round((time.perf_counter() - started) * 1000), fallback=True)
+    full = r["text"].strip()
+    head = re.sub(r"[^A-Z]", "", full.split()[0]) if full else "UNKNOWN"
+    if head in ("PERSONAL", "ASK", "UNKNOWN"):
+        return head.lower(), "", Trace("hotel", head.lower(), r["ms"])
+    return "answer", prompts.limit_sentences(full, 1), Trace("hotel", "answered", r["ms"])
 
 
 # ---------- interviewer ----------
@@ -291,14 +331,19 @@ def _echo(text: str) -> bool:
 
 # Lost key: the guest says their room number and surname. On 4 test phrases this hint with 70B
 # got all rooms and names right; plain 8B got 2 ("Room eight zero one" -> "Liam ate cereal").
-LISTENER_ROOM = (
-    LISTENER + " Context: a hotel guest is telling the robot their room number and their surname. "
-    "Write numbers as digits."
+LISTENER_ROOM = LISTENER + " Context: a hotel guest is telling the robot their room number. Write numbers as digits."
+LISTENER_BOOKING = (
+    LISTENER + " Context: a hotel guest answers a question about their booking (digits of a phone number, a country, "
+    "a number of people, or a date). Write numbers as digits."
 )
 
 
 def transcribe_room(wav_b64: str) -> tuple[str, Trace]:
-    return transcribe(wav_b64, prompt=LISTENER_ROOM, model=config.ROBOT_MODEL, name="listener (room + name)")
+    return transcribe(wav_b64, prompt=LISTENER_ROOM, model=config.ROBOT_MODEL, name="listener (room number)")
+
+
+def transcribe_booking(wav_b64: str) -> tuple[str, Trace]:
+    return transcribe(wav_b64, prompt=LISTENER_BOOKING, model=config.ROBOT_MODEL, name="listener (booking answer)")
 
 
 def transcribe(

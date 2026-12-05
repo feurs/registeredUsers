@@ -142,7 +142,8 @@ class GuestStore:
 @dataclass
 class EnrollSession:
     """Issued after a valid scan of a card that is not registered yet. Covers the robot
-    check-in: face (once, `used`), then the two questions picked by code."""
+    check-in: first two questions about the booking (checked by code), then the face (once,
+    `used`) and the voice. Nothing biometric is saved before the answers fit the booking."""
 
     user_id: str
     room: str = ""
@@ -152,6 +153,9 @@ class EnrollSession:
     voice_samples: int = 0  # at most 2 per check-in (the sentence and the spoken answer)
     questions: list[str] = field(default_factory=list)
     answered: set[str] = field(default_factory=set)
+    correct: int = 0  # how many answers fit the booking (which ones is never told)
+    knowledge_ok: bool = False  # all answers fit: face and voice may be saved
+    fail_counted: bool = False
     ttl: int = 600  # typing two answers takes a while
 
 
@@ -219,6 +223,7 @@ class VerifySession:
     # Key words of the fresh sentence shown on screen (checkin.read_phrase): a lobby recording does not fit.
     voice_words: list[str] = field(default_factory=list)
     granted: bool = False  # /complete issues one token per session
+    fail_counted: bool = False  # counted once towards the guest's failed checks (script 16.1)
     _none_run: int = field(default=0, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False)
 
@@ -333,3 +338,7 @@ class SessionStore:
                 del self._sessions[session_id]  # expired
                 return None
             return s
+
+    def remove(self, session_id: str) -> None:
+        with self._lock:
+            self._sessions.pop(session_id, None)

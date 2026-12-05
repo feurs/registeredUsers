@@ -4,8 +4,7 @@
 
 Each phrase in command_cases.json is spoken by the local Piper voices (EN: alba, DE: thorsten)
 at two speeds and sent as audio to POST /api/robot/command, exactly like the robot screen does.
-Reports each signal on its own (rules and router on the plain transcript, rules on the hinted one) and the
-combined decision. Synthetic voices only: real guests (accents, noise) still need testing.
+Reports each signal on its own (rules and router on the transcript) and the combined decision. Synthetic voices only: real guests (accents, noise) still need testing.
 """
 
 import base64
@@ -49,7 +48,6 @@ def rate(rows, fn):
 print(f"check-in phrases (should start check-in): {len(pos)}")
 print("  rules on transcript      ", rate(pos, lambda r: r["sig"].get("rules", "").startswith("check_in")))
 print("  router on transcript     ", rate(pos, lambda r: r["sig"].get("router") == "check_in"))
-print("  hinted transcript (rules)", rate(pos, lambda r: "hinted: check_in" in r["sig"].get("rules", "") or r["sig"].get("rules") == "check_in"))
 print("  combined (robot)         ", rate(pos, lambda r: r["action"] == "start_checkin"))
 print(f"other phrases (must NOT start check-in): {len(neg)}")
 print("  false check-ins          ", rate(neg, lambda r: r["action"] == "start_checkin"))

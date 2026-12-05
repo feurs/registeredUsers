@@ -1,84 +1,98 @@
-.robot {
+/* The robot's face. Design and values from the designer's robot-face.html. */
+
+@font-face {
+  font-family: 'Pliant';
+  src: url('../assets/fonts/Pliant-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.face {
+  --purple: #8955f5;
   display: block;
   width: 100%;
-  height: 100%;
+  height: auto;
   overflow: visible;
-  transition: opacity 600ms ease;
+  touch-action: pan-y;
+  max-height: 100svh;
+  transition:
+    max-height 0.65s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.6s ease;
 }
 
-.robot--sleep {
-  opacity: 0.65;
+/* Nobody in front of the robot (our addition: the prototype has no sleep state). */
+.face--asleep {
+  opacity: 0.6;
 }
 
-.robot__head,
-.robot__body {
-  fill: var(--panel-2);
-  stroke: var(--brass);
-  stroke-width: 4;
+.face .rim {
+  fill: #000;
+  stroke: var(--purple);
+  stroke-width: 10;
+  filter: url(#rim-glow);
+  transition: opacity 0.4s;
 }
 
-.robot__neck {
-  fill: var(--line);
+.face .eye-shape {
+  fill: var(--purple);
 }
 
-.robot__screen {
-  fill: var(--night);
+.face .trail {
+  filter: url(#motion-blur);
 }
 
-.robot__line {
-  stroke: var(--brass);
-  stroke-width: 5;
-  stroke-linecap: round;
+.face .frame-energy,
+.face .frame-loader {
+  pointer-events: none;
 }
 
-.robot__bulb,
-.robot__chest {
-  fill: var(--brass-hi);
-}
-
-.robot--sleep .robot__chest {
-  fill: var(--line);
-}
-
-.robot__ear {
-  fill: var(--brass);
-  transition: opacity 80ms linear;
-}
-
-.robot__wave {
+.face .frame-energy {
   fill: none;
-  stroke: var(--sky);
-  stroke-width: 4;
-  stroke-linecap: round;
+  stroke: url(#energy-color);
+  stroke-width: 8;
+  stroke-linejoin: round;
+  filter: url(#rim-glow);
 }
 
-.robot__eye {
-  fill: var(--text);
+.face .frame-loader {
+  filter: url(#loader-glow);
 }
 
-.robot__pupil {
-  fill: var(--night);
+.face .loader-field {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
 }
 
-.robot__lid,
-.robot__mouth {
-  fill: none;
-  stroke: var(--text);
-  stroke-width: 6;
-  stroke-linecap: round;
+.face .loader-color {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1500px;
+  height: 1500px;
+  transform: translate(-50%, -50%);
+  background: conic-gradient(
+    #30104f 0deg,
+    #4f208c 40deg,
+    #8640eb 80deg,
+    #b477ff 112deg,
+    #e4c8ff 140deg,
+    #f4e7ff 155deg,
+    #ca9aff 170deg,
+    #a561ff 193deg,
+    #6730ad 230deg,
+    #3a185f 265deg,
+    #9c5aee 303deg,
+    #61329b 333deg,
+    #30104f 360deg
+  );
+  will-change: transform;
 }
 
-.robot__mouth-open {
-  fill: var(--text);
-}
-
-.robot__cheek {
-  fill: var(--brass);
-  opacity: 0.35;
-}
-
-.robot__z {
-  fill: var(--mist);
-  font-size: 34px;
-  font-weight: 700;
+.face .robot-mouth {
+  fill: url(#mouth-color);
+  filter: url(#mouth-soft);
+  pointer-events: none;
 }

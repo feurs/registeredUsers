@@ -41,8 +41,9 @@ MONGODB_DATABASE = os.environ.get("MONGODB_DATABASE", "apertus_identity")
 # Live face check: the guest looks straight, turns their head left and right in a random
 # order, then looks straight again, all within VERIFY_TIMEOUT seconds. Accepted when the
 # challenge is done and VERIFY_MIN_RATIO of at least VERIFY_MIN_FRAMES straight-ahead
-# frames matched the saved template.
-VERIFY_TIMEOUT = float(os.environ.get("VERIFY_TIMEOUT", 12))
+# frames matched the saved template. 20 s: the robot speaks each turn instruction and plays a
+# 2 s turning sound, so 12 s ran out for real guests.
+VERIFY_TIMEOUT = float(os.environ.get("VERIFY_TIMEOUT", 20))
 VERIFY_MIN_RATIO = float(os.environ.get("VERIFY_MIN_RATIO", 0.9))
 VERIFY_MIN_FRAMES = int(os.environ.get("VERIFY_MIN_FRAMES", 6))
 # Head turn, as the nose's offset from the middle of the eyes in inter-eye distances.
@@ -91,3 +92,12 @@ VERIFY_TURN_MIN_SIM = float(os.environ.get("VERIFY_TURN_MIN_SIM", 0.25))
 VERIFY_GAP_FRAMES = int(os.environ.get("VERIFY_GAP_FRAMES", 4))
 # Base64 WAV from the robot screen: 16 kHz mono 16-bit, at most ~30 s.
 MAX_AUDIO_B64 = 1_400_000
+
+# Wi-Fi (script sections 10-13): shown on the robot's screen after a valid room card of a checked-in
+# guest. Never spoken, never given to an Apertus agent. Demo values; set real ones in the environment.
+WIFI_SSID = os.environ.get("WIFI_SSID", "Rheinblick-Guest")
+WIFI_PASSWORD = os.environ.get("WIFI_PASSWORD", "Rhein-Welle-2026")
+# Failed verifications per guest before the robot stops and asks them to wait for staff (script 16.1).
+# Counted across sessions; a success clears it, and it expires after VERIFY_FAILS_RESET seconds.
+VERIFY_MAX_FAILS = int(os.environ.get("VERIFY_MAX_FAILS", 3))
+VERIFY_FAILS_RESET = float(os.environ.get("VERIFY_FAILS_RESET", 900))

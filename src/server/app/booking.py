@@ -12,9 +12,21 @@ ROOM_TYPES = ("Single room", "Double room, river view", "Junior suite")
 CHECKOUT_TIME = "11:00"
 
 
-def make(nights: int = 2, room_type: str | None = None, breakfast: bool = True, today: date | None = None) -> dict:
+def make(
+    nights: int = 2,
+    room_type: str | None = None,
+    breakfast: bool = True,
+    today: date | None = None,
+    phone: str = "",
+    country: str = "",
+    guests: int = 1,
+) -> dict:
+    """The phone, country and number of guests are what the robot asks about (checkin.py)."""
     start = today or datetime.now(TZ).date()
     return {
+        "phone": phone.strip(),
+        "country": country.strip(),
+        "guests": guests,
         "check_in": start.isoformat(),
         "nights": nights,
         "check_out": (start + timedelta(days=nights)).isoformat(),
@@ -34,6 +46,7 @@ def facts(room: str, b: dict) -> str:
             f"- Room: {room} ({b['room_type']})",
             f"- Checked in: {b['check_in']}, {b['nights']} night(s)",
             f"- Check-out: {out.strftime('%A %d %B %Y')} by {b['checkout_time']}",
+            f"- Guests in the booking: {b.get('guests', 1)}",
             f"- Breakfast: {'included' if b['breakfast'] else 'not included (CHF 28 per person, ask reception)'}",
             f"- Today is {datetime.now(TZ).strftime('%A %d %B %Y, %H:%M')}",
         ]

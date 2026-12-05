@@ -51,6 +51,10 @@ export type Booking = Partial<{
   checkout_time: string
   room_type: string
   breakfast: boolean
+  /** What the robot asks about (server checkin.py). */
+  phone: string
+  country: string
+  guests: number
 }>
 
 export const ROOM_TYPES = ['Single room', 'Double room, river view', 'Junior suite'] as const
@@ -90,6 +94,14 @@ export type CardScan =
   | (ValidCard & { next: 'registered' })
   /** Valid card, but the guest did not agree to face registration at reception. */
   | (ValidCard & { next: 'no_face'; session: string })
+  /** Too many failed checks for this guest: the robot stops and asks them to wait for staff. */
+  | (ValidCard & { next: 'locked' })
+
+/** Wi-Fi: a valid room card of a checked-in guest is enough (no face, no voice). */
+export type WifiScan =
+  | { found: false }
+  | { found: true; valid: false }
+  | { found: true; valid: true; profile: Profile; ssid: string; password: string }
 
 /** Someone in front of the robot? `size` = face width / frame width, `x` = face centre 0..1 in the image. */
 export type Presence = { faces: number; near: boolean; size: number; x: number; ms: number }
@@ -105,8 +117,21 @@ export type GuardFlag = 'injection' | 'social_engineering' | 'data_fishing'
 export type RobotReply = { trace: AgentTrace[]; text: string } & (
   | { action: 'refuse'; flag: GuardFlag }
   | {
-      action: 'call_staff' | 'start_checkin' | 'clarify' | 'decline' | 'question' | 'not_heard' | 'greet' | 'lost_key'
+      action:
+        | 'call_staff'
+        | 'start_checkin'
+        | 'clarify'
+        | 'decline'
+        | 'question'
+        | 'not_heard'
+        | 'greet'
+        | 'lost_key'
+        | 'wifi'
+        | 'ask_what'
+        | 'no_info'
     }
+  /** Public hotel information, answered at once (no guest data involved). */
+  | { action: 'info'; reply: string }
 )
 
 /** Answer to a verified guest's question (stay agent), or a refusal by the guard. */
@@ -129,14 +154,28 @@ export type VoiceResult =
 
 export type Question = { id: string; text: string }
 
+/** One answer about the booking. Never says whether it was right; after the last one, `verified`. */
 export type AnswerResult = {
-  status: 'ok' | 'unclear' | 'rejected'
-  /** rejected: too_easy | too_short | too_long | empty | a guard flag */
-  reason?: string
+  status: 'ok'
   saved: boolean
-  done?: boolean
+  done: boolean
+  verified?: boolean
   trace: AgentTrace[]
 }
+
+export type BookingStay = {
+  nights?: number
+  room_type?: string
+  breakfast?: boolean
+  phone?: string
+  country?: string
+  guests?: number
+}
+
+type LostFound =
+  | { found: false; reason: 'not_found' | 'not_heard' | 'too_many' | 'expired' }
+  | { found: true; next: 'reception' | 'locked' }
+  | { found: true; next: 'verify'; room: string; profile: Profile; session: string; voice_needed: boolean }
 export type Lang = 'en' | 'de'
 
 export type VerifyFrame = {
@@ -177,7 +216,7 @@ export const api = {
     room: string,
     consent: Consent,
     profile: Profile = 'A',
-    stay: { nights?: number; room_type?: string; breakfast?: boolean } = {},
+    stay: BookingStay = {},
   ) =>
     request<Guest>('/api/reception/guests', {
       name,
@@ -191,6 +230,7 @@ export const api = {
   checkOut: (userId: string) =>
     request<{ user_id: string }>(`/api/reception/guests/${encodeURIComponent(userId)}`, undefined, 'DELETE'),
   scanCard: (image: string) => request<CardScan>('/api/card/scan', { image }),
+  wifiCard: (image: string) => request<WifiScan>('/api/wifi', { image }),
   enroll: (session: string, image: string) =>
     request<{ room: string; enrolled_at: string }>(`/api/enroll/${session}`, { image }),
   verifyFrame: (session: string, image: string) =>
@@ -202,15 +242,17 @@ export const api = {
   command: (input: { audio?: string; text?: string; history?: ChatTurn[]; lang: Lang; context?: 'menu' | 'chat' }) =>
     request<RobotReply>('/api/robot/command', input),
   /** Questions about the stay: verify (face frames via verifyFrame, voice here), then ask with the token. */
-  /** Lost key: find the guest by room number + surname (said or typed), 1:1, no name in the answer. */
-  lostIdentify: (input: { audio?: string; text?: string }) =>
+  /** Lost key, step 1: the room number (said or typed). Always answered with one booking question. */
+  lostIdentify: (input: { audio?: string; text?: string; lang: Lang }) =>
     request<
       { text?: string; trace?: AgentTrace[] } & (
-        | { found: false; reason: 'not_found' | 'not_heard' | 'too_many' }
-        | { found: true; next: 'reception' }
-        | { found: true; next: 'verify'; room: string; profile: Profile; session: string; voice_needed: boolean }
+        | { found: false; reason: 'not_heard' | 'no_room' | 'too_many' }
+        | { found: false; next: 'question'; lost: string; question: Question; reason?: undefined }
       )
     >('/api/lost/identify', input),
+  /** Lost key, step 2: the answer must fit the booking of one guest of that room (1:1 from here). */
+  lostAnswer: (input: { audio?: string; text?: string; lang: Lang; lost: string }) =>
+    request<{ text?: string; trace?: AgentTrace[] } & LostFound>('/api/lost/answer', input),
   /** Mock key dispenser: a single-use spare key for the verified guest's room. */
   spareKey: (token: string) =>
     request<{ issued: boolean; room: string; single_use: boolean; spare_keys: number }>('/api/keys/spare', { token }),

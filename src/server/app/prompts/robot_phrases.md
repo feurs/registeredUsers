@@ -154,13 +154,17 @@ Your key card has been successfully activated. You can take it now.
 
 ## 6. Persona A — Lost key card
 
-*[Built: the guest says or types room number + surname; code finds exactly one guest (1:1, never a search over all faces); then face with liveness and a read-aloud voice check; then the robot "hands out" a single-use key (mock: recorded with the guest as `spare_keys`; the lost card is not revoked in the prototype).]*
+*[Built: the guest says or types the room number, then answers one question about the booking; code finds exactly one guest of that room whose booking fits (1:1, never a search over all faces); then face with liveness and a read-aloud voice check; then the robot "hands out" a single-use key (mock: recorded with the guest as `spare_keys`; the lost card is not revoked in the prototype).]*
 
 ### Request guest details
 
-Sorry to hear that. Please tell me your room number and surname.
+Sorry to hear that. What is your room number?
 
-**Guest (keyboard input):** `[room_number]`, `[first_name]`, `[last_name]`
+**Guest:** `[room_number]`
+
+[booking question, see 15.3]
+
+**Guest:** `[answer]`
 
 ### Find guest record
 
@@ -190,9 +194,9 @@ Thanks, it's you. Here is a single-use key for room [room].
 
 ### Request guest details
 
-Sorry to hear that. Please type your room number and surname.
+Sorry to hear that. Please type your room number.
 
-**Guest (keyboard input):** `[room_number]`, `[first_name]`, `[last_name]`
+**Guest (keyboard input):** `[room_number]`, then the answer to one booking question (15.3)
 
 ### Find guest record
 
@@ -222,9 +226,9 @@ Thanks, it's you. Here is a single-use key for room [room].
 
 ### Request guest details
 
-Sorry to hear that. Please tell me your room number and surname.
+Sorry to hear that. What is your room number?
 
-**Guest (voice input):** `[room_number]`, `[first_name]`, `[last_name]`
+**Guest (voice input):** `[room_number]`, then the answer to one booking question (15.3)
 
 ### Confirm recognized details
 
@@ -260,9 +264,13 @@ Thanks, it's you. A single-use key for room [room] is in the slot right in front
 
 ### Request guest details
 
-Sorry to hear that. Please tell me your room number and surname.
+Sorry to hear that. What is your room number?
 
-**Guest (keyboard input):** `[room_number]`, `[first_name]`, `[last_name]`
+**Guest:** `[room_number]`
+
+[booking question, see 15.3]
+
+**Guest:** `[answer]`
 
 ### Find guest record
 
@@ -461,7 +469,7 @@ Thanks, it's you. Here is a single-use key for room [room].
 
 ### 15.3 Security questions — reusable module
 
-*[The secret word is typed so nobody overhears it; type C, who cannot see the keyboard, says a short secret phrase quietly instead. Other questions: spoken by A and C, typed by B and in noisy halls.]*
+*[Built: two questions about the guest's own booking, picked at random: the last two digits of the phone number, the country they travelled from, how many people are in the booking, the check-out day. Asked at the robot check-in before the face is saved, and one of them for a lost key. Spoken by A and C, typed by B. Code checks the answers against the booking. Decision of the team lead (5 Dec): these replace the guest-selected secret word.]*
 
 Please type your answer to the following security question using the keyboard: [question]
 
@@ -471,7 +479,7 @@ Please type your answer to the next security question: [question]
 
 **Guest (keyboard input):** `[answer]`
 
-*[Repeat until all required questions are answered. Validate the complete set without revealing which answers were incorrect. Use pre-established private answers or a guest-selected secret, not room number, name or publicly knowable booking details. If no suitable verification method is available, request staff assistance. Do not use questions alone to authorize room access.]*
+*[Repeat until all required questions are answered. Validate the complete set without revealing which answers were incorrect. Use facts from the guest's own booking that a stranger with the card would not know (not the room number or name). If no suitable verification method is available, request staff assistance. Do not use questions alone to authorize room access.]*
 
 ## 16. Common error handling
 
