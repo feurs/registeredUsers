@@ -26,7 +26,7 @@ import {
 } from '../lib/api'
 import { unlockAudio } from '../lib/audio'
 import { playCue, preloadSounds } from '../lib/sounds'
-import { TEXT, guessLang, isGreeting } from '../lib/robotText'
+import { TEXT, guessLang, isGreeting, langVote } from '../lib/robotText'
 import '../components/robot/robot.css'
 import './Robot.css'
 
@@ -131,10 +131,25 @@ export default function Robot() {
 
   const [lang, setLangState] = useState<Lang>('en')
   const langRef = useRef<Lang>('en')
+  // The other language heard in the guest's last turn: one misheard turn must not switch the robot.
+  const otherLang = useRef<Lang | null>(null)
   const setLang = useCallback((l: Lang) => {
     langRef.current = l
+    otherLang.current = null
     setLangState(l)
   }, [])
+  /** Follow the guest's language: switch when two turns in a row point to the other language,
+   * or one turn clearly does (at least two more matching words). The language is also the
+   * speech-to-text hint for the next turn, so a single slip must not flip it. */
+  const followLang = useCallback(
+    (heard: string) => {
+      const { lang: l, margin } = langVote(heard)
+      if (!l || l === langRef.current) otherLang.current = null
+      else if (margin >= 2 || otherLang.current === l) setLang(l)
+      else otherLang.current = l
+    },
+    [setLang],
+  )
   /** Texts in the current language, read at call time (the language can change mid-handler). */
   const T = useCallback(() => TEXT[langRef.current], [])
   const t = TEXT[lang]
@@ -356,7 +371,7 @@ export default function Robot() {
       if (input.audio) setLastHeard(r.text) // empty = "(nothing clear)"
       if (r.text) {
         // Answer in the guest's language (only from real sentences, not single words).
-        if (r.text.split(/\s+/).length >= 2) setLang(guessLang(r.text, langRef.current))
+        if (r.text.split(/\s+/).length >= 2) followLang(r.text)
       }
       const tt = T()
       if (r.action === 'start_checkin') startCheckin()
@@ -377,6 +392,7 @@ export default function Robot() {
         say(tt.noInfo)
         say(tt.anythingElse, { queue: true })
       } else if (r.action === 'wifi') startWifi()
+      else if (r.action === 'unavailable') say(tt.techRetry)
       else if (r.action === 'not_heard') {
         if (Date.now() - lastDidntHear.current > DIDNT_HEAR_GAP_MS) {
           lastDidntHear.current = Date.now()
@@ -428,7 +444,8 @@ export default function Robot() {
         if ('next' in r && r.next === 'question') {
           setScene({ kind: 'lostq', lost: r.lost, question: r.question.text, tries })
           say(r.question.text)
-        } else if (r.reason === 'not_heard') say(tt.didntHear)
+        } else if (r.reason === 'unavailable') say(tt.techRetry)
+        else if (r.reason === 'not_heard') say(tt.didntHear)
         else if (r.reason === 'no_room' && tries + 1 < 3) {
           setScene({ kind: 'lostid', tries: tries + 1 })
           say(tt.lostRoomAgain)
@@ -458,7 +475,8 @@ export default function Robot() {
       } else if (r.found) {
         setScene({ kind: 'menu' })
         say(tt.seeReception) // no face template: the robot cannot verify this guest
-      } else if (r.reason === 'not_heard') say(tt.didntHear)
+      } else if (r.reason === 'unavailable') say(tt.techRetry)
+      else if (r.reason === 'not_heard') say(tt.didntHear)
       else if (r.reason !== 'too_many' && tries + 1 < 3) {
         setScene({ kind: 'lostid', tries: tries + 1 })
         say(tt.lostRetry)
@@ -650,7 +668,10 @@ export default function Robot() {
         const r = await checkVoice(session, wav)
         setBusy(false)
         if (voiceOk.current) return void completeVerification(session)
-        if ((r.tries_left ?? 0) > 0) say(profile === 'C' ? T().repeatAfter(phrase) : T().voiceRetry)
+        if (r.reason === 'unavailable') {
+          say(T().techRetry) // Apertus failed: no try was used
+          if (profile === 'C') say(T().repeatAfter(phrase), { queue: true })
+        } else if ((r.tries_left ?? 0) > 0) say(profile === 'C' ? T().repeatAfter(phrase) : T().voiceRetry)
         else {
           api.verifyComplete(session).catch(() => {}) // counts the failed check for this guest (script 16.1)
           failVerification()
@@ -667,9 +688,13 @@ export default function Robot() {
     setBusy(true)
     let text = ''
     try {
-      const r = await api.hear(wav)
-      text = r.text.trim()
+      const r = await api.hear(wav, langRef.current)
       addTrace(`Heard (answer ${qIndex + 1})`, r.trace)
+      if (r.unavailable) {
+        setBusy(false)
+        return say(T().techRetry)
+      }
+      text = r.text.trim()
     } catch {
       setBusy(false)
       sayError(T().error)

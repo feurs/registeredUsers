@@ -65,17 +65,25 @@ TTS_MAX_CHARS = 400
 # is in view. About 0.10 is 1.2-1.5 m from a laptop webcam; raise it if passers-by wake it.
 PRESENCE_MIN_FACE = float(os.environ.get("PRESENCE_MIN_FACE", 0.10))
 # Models per agent (all switchable in .env.local). At night on 5 Dec the shared gateway answered
-# 70B in ~0.5 s and 8B in 2-5 s, while 8B transcribed speech better: so 8B listens, 70B thinks.
+# 70B in ~0.5 s and 8B in 2-5 s.
 # Router, guard, checker, interviewer:
 ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "apertus-v1-5-70b")
 # The stay agent (answers a verified guest's questions):
 STAY_MODEL = os.environ.get("STAY_MODEL", "apertus-v1-5-70b")
 # Seconds to wait for Apertus before giving up (the robot then says it cannot answer).
 APERTUS_TIMEOUT = float(os.environ.get("APERTUS_TIMEOUT", 20))
+# Speech-to-text waits less: the guest is standing there. A 70B timeout falls back to 8B once.
+LISTENER_TIMEOUT = float(os.environ.get("LISTENER_TIMEOUT", 6))
 # The guard agent can run on a different model (e.g. 70B) if 8B misses too many attacks.
 GUARD_MODEL = os.environ.get("GUARD_MODEL", ROBOT_MODEL)
-# Speech to text: Apertus v1.5 audio input. 8B was as accurate as 70B on our test phrases, and faster.
-LISTENER_MODEL = os.environ.get("LISTENER_MODEL", "apertus-v1-5-8b")
+# Speech to text (Apertus v1.5 audio input). 70B gives fewer wrong-language transcripts than 8B.
+# Delay test (2026-12-05 05:24 CET, commands_eval.py, 88 clips, 176 listener calls, one at a time):
+#   8B  median 164 ms, p90 237 ms
+#   70B median 265 ms, p90 586 ms
+# Word accuracy EN/DE, same morning (4 runs of 70B, 1 of 8B with its own prompt): 70B 89-94% / 87-93%,
+# 8B 83% / 71%. Measured at night, not at demo time: re-run before the demo.
+# Keep 70B only while its median delay is <= 2 s; otherwise go back to apertus-v1-5-8b.
+LISTENER_MODEL = os.environ.get("LISTENER_MODEL", "apertus-v1-5-70b")
 # Voice template: WeSpeaker ResNet34 (VoxCeleb2, CC BY 4.0), ONNX, in MODELS_DIR.
 VOICE_MODEL = MODELS_DIR / os.environ.get("VOICE_MODEL", "voxceleb_resnet34_LM.onnx")
 # Voice check: cosine similarity of WeSpeaker embeddings that counts as the same voice.

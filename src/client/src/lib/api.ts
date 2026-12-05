@@ -124,6 +124,7 @@ export type RobotReply = { trace: AgentTrace[]; text: string } & (
         | 'decline'
         | 'question'
         | 'not_heard'
+        | 'unavailable'
         | 'greet'
         | 'lost_key'
         | 'wifi'
@@ -144,7 +145,7 @@ export type VoiceCheck = {
   match: boolean
   similarity?: number
   tries_left?: number
-  reason?: string
+  reason?: string // too_short | wrong_sentence | voice | repeat | unavailable (the last two use no try)
   trace?: AgentTrace[]
 }
 
@@ -173,7 +174,7 @@ export type BookingStay = {
 }
 
 type LostFound =
-  | { found: false; reason: 'not_found' | 'not_heard' | 'too_many' | 'expired' }
+  | { found: false; reason: 'not_found' | 'not_heard' | 'unavailable' | 'too_many' | 'expired' }
   | { found: true; next: 'reception' | 'locked' }
   | { found: true; next: 'verify'; room: string; profile: Profile; session: string; voice_needed: boolean }
 export type Lang = 'en' | 'de'
@@ -237,7 +238,9 @@ export const api = {
     request<{ frame: VerifyFrame | null; status: VerifyStatus }>(`/api/verify/${session}/frame`, { image }),
   presence: (image: string) => request<Presence>('/api/presence', { image }),
   /** Speech to text (Apertus audio input). Empty text = no clear speech. */
-  hear: (audio: string) => request<{ text: string; trace: AgentTrace[] }>('/api/robot/hear', { audio }),
+  /** Empty text: nothing clear heard; with unavailable, Apertus could not be reached. */
+  hear: (audio: string, lang: Lang) =>
+    request<{ text: string; unavailable: boolean; trace: AgentTrace[] }>('/api/robot/hear', { audio, lang }),
   /** The guest's command: spoken (base64 WAV) or typed. */
   command: (input: { audio?: string; text?: string; history?: ChatTurn[]; lang: Lang; context?: 'menu' | 'chat' }) =>
     request<RobotReply>('/api/robot/command', input),
@@ -246,7 +249,7 @@ export const api = {
   lostIdentify: (input: { audio?: string; text?: string; lang: Lang }) =>
     request<
       { text?: string; trace?: AgentTrace[] } & (
-        | { found: false; reason: 'not_heard' | 'no_room' | 'too_many' }
+        | { found: false; reason: 'not_heard' | 'unavailable' | 'no_room' | 'too_many' }
         | { found: false; next: 'question'; lost: string; question: Question; reason?: undefined }
       )
     >('/api/lost/identify', input),

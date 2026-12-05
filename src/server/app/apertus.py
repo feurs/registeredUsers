@@ -11,7 +11,11 @@ from . import config
 class ApertusError(Exception):
     def __init__(self, message: str, status: int = 502):
         super().__init__(message)
-        self.status = status
+        self.status = status  # 504: the gateway did not answer in time
+
+    @property
+    def timed_out(self) -> bool:
+        return self.status == 504
 
 
 def configured() -> bool:
@@ -22,7 +26,9 @@ def chat(model: str, content: list | str, max_tokens: int = 200) -> dict:
     return complete(model, [{"role": "user", "content": content}], max_tokens)
 
 
-def complete(model: str, messages: list[dict], max_tokens: int = 200, temperature: float = 0) -> dict:
+def complete(
+    model: str, messages: list[dict], max_tokens: int = 200, temperature: float = 0, timeout: float | None = None
+) -> dict:
     """One chat completion over a full message list (system / user / assistant)."""
     if not configured():
         raise ApertusError("Apertus is not configured: set LLM_BASE_URL and LLM_API_KEY in .env.local", 503)
@@ -39,13 +45,16 @@ def complete(model: str, messages: list[dict], max_tokens: int = 200, temperatur
     )
     started = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=config.APERTUS_TIMEOUT) as res:
+        with urllib.request.urlopen(req, timeout=timeout or config.APERTUS_TIMEOUT) as res:
             data = json.load(res)
     except urllib.error.HTTPError as e:
-        raise ApertusError(f"Gateway {e.code}: {e.read().decode(errors='replace')[:300]}") from e
+        raise ApertusError(f"Gateway {e.code}: {e.read().decode(errors='replace')[:300]}", 504 if e.code == 504 else 502) from e
     except urllib.error.URLError as e:
-        raise ApertusError(f"Gateway unreachable: {e.reason}") from e
-    except (TimeoutError, OSError, ValueError) as e:  # read timeout, dropped connection, bad JSON
+        timed_out = isinstance(e.reason, TimeoutError)
+        raise ApertusError(f"Gateway unreachable: {e.reason}", 504 if timed_out else 502) from e
+    except TimeoutError as e:  # read timeout
+        raise ApertusError("Gateway timeout", 504) from e
+    except (OSError, ValueError) as e:  # dropped connection, bad JSON
         raise ApertusError(f"Gateway error: {type(e).__name__}") from e
     return {
         "text": data["choices"][0]["message"].get("content") or "",

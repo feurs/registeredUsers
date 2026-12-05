@@ -219,9 +219,11 @@ class VerifySession:
     voice_needed: bool = False
     voice_ok: bool = False
     voice_tries: int = 0
+    voice_repeats: int = 0  # samples not counted as a try: speech-to-text failed, not the guest
     voice_similarity: float | None = None
     # Key words of the fresh sentence shown on screen (checkin.read_phrase): a lobby recording does not fit.
     voice_words: list[str] = field(default_factory=list)
+    voice_lang: str = "en"  # the sentence's language: a hint for speech-to-text
     granted: bool = False  # /complete issues one token per session
     fail_counted: bool = False  # counted once towards the guest's failed checks (script 16.1)
     _none_run: int = field(default=0, repr=False)

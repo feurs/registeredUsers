@@ -29,6 +29,10 @@ cd src/client && npm run build    # tsc + vite build
 # Agent eval: router/guard accuracy + latency per model (needs Apertus credentials)
 cd src/server && uv run python ../eval/agents_eval.py [apertus-v1-5-8b apertus-v1-5-70b]
 
+# Speech eval: commands, transcript accuracy, wrong-language share, listener delay per model.
+# With model names it starts its own backend on :5191 per model. Real voice clips go in
+# src/eval/real_clips/ (git-ignored, see real_clips.example.csv).
+cd src/server && uv run python ../eval/commands_eval.py [apertus-v1-5-8b apertus-v1-5-70b]
 # Spoken-command eval: Piper speaks command_cases.json to /api/robot/command (backend must be running)
 cd src/server && uv run python ../eval/commands_eval.py
 

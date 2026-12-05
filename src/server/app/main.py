@@ -104,6 +104,7 @@ class HearIn(BaseModel):
     """A guest's utterance, cut by the robot screen at the pause after speech."""
 
     audio: str = Field(min_length=100, max_length=config.MAX_AUDIO_B64)  # base64 WAV
+    lang: Lang = "en"  # the screen language: a hint for speech-to-text
 
 
 class CommandIn(BaseModel):
@@ -174,7 +175,7 @@ def guest_json(g: Guest, with_qr: bool = False) -> dict:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "storage": STORAGE, "voice": voices.info(),
+    return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "listener": config.LISTENER_MODEL, "storage": STORAGE, "voice": voices.info(),
             "prompt": {"file": "app/prompts/robot_phrases.md", "identity_chars": len(prompts.identity())}}
 
 
@@ -368,8 +369,10 @@ def command(text: str, audio: str | None, history: list[dict], lang: str, contex
     if audio is not None:
         # One plain transcript. A second one hinted with the expected answers ("check in, einchecken…")
         # was dropped: it sometimes invented those words, and similar words started the wrong flow.
-        text, t1 = agents.transcribe(audio)
+        text, t1 = agents.transcribe(audio, lang)
         trace.append(t1.json())
+        if t1.result == agents.UNAVAILABLE:  # a technical error: the robot says so, not "didn't hear"
+            return {"action": "unavailable", "text": "", "trace": trace}
     if not text:
         return {"action": "not_heard", "text": "", "trace": trace}
 
@@ -435,10 +438,11 @@ def robot_command(body: CommandIn):
 @app.post("/api/robot/hear")
 def robot_hear(body: HearIn):
     """Speech to text with Apertus. The audio is processed in memory and dropped; it is never
-    written to disk or logs. An empty text means "no clear speech"."""
+    written to disk or logs. An empty text means "no clear speech", or with unavailable: true,
+    that Apertus could not be reached (the robot then says it had a technical problem)."""
     wav_b64(body.audio)
-    text, trace = agents.transcribe(body.audio)
-    return {"text": text, "trace": [trace.json()]}
+    text, trace = agents.transcribe(body.audio, body.lang)
+    return {"text": text, "unavailable": trace.result == agents.UNAVAILABLE, "trace": [trace.json()]}
 
 
 # ---------- robot check-in: two questions about the booking (after the card, before the face) ----------
@@ -567,6 +571,7 @@ def verify_phrase(session_id: str, body: LangIn):
     """A fresh sentence for the guest to read aloud (shown on screen; spoken for blind guests)."""
     session = verify_session(session_id)
     text, session.voice_words = checkin.read_phrase(body.lang)
+    session.voice_lang = body.lang
     return {"text": text}
 
 
@@ -582,16 +587,27 @@ def verify_voice(session_id: str, body: HearIn):
     if session.voice_tries >= 3:
         return {"needed": True, "match": False, "tries_left": 0}
     raw = wav_b64(body.audio)
+    # The guest must read this check's fresh sentence: a recording made in the lobby does not have it.
+    if not session.voice_words:
+        raise HTTPException(400, "Ask for the sentence first (/phrase).")
+    # Only the sentence's language goes to the listener, never the sentence itself (see transcribe).
+    heard, t_heard = agents.transcribe(body.audio, session.voice_lang)
+    # Speech-to-text failed, not the guest: no try is used up, and nothing is compared or returned.
+    # Apertus down: a technical error. A transcript in another script: "please repeat", capped,
+    # since a guest (or someone else) could cause it on purpose.
+    if t_heard.result == agents.UNAVAILABLE:
+        return {"needed": True, "match": False, "reason": "unavailable", "tries_left": 3 - session.voice_tries,
+                "trace": [t_heard.json()]}
+    if t_heard.result == agents.WRONG_LANGUAGE and session.voice_repeats < 3:
+        session.voice_repeats += 1
+        return {"needed": True, "match": False, "reason": "repeat", "tries_left": 3 - session.voice_tries,
+                "trace": [t_heard.json()]}
     session.voice_tries += 1
     left = 3 - session.voice_tries
     try:
         vp = voices.embed(raw)
     except VoiceError:
         return {"needed": True, "match": False, "reason": "too_short", "tries_left": left}
-    # The guest must read this check's fresh sentence: a recording made in the lobby does not have it.
-    if not session.voice_words:
-        raise HTTPException(400, "Ask for the sentence first (/phrase).")
-    heard, t_heard = agents.transcribe(body.audio)
     phrase_ok = checkin.phrase_matches(heard, session.voice_words)
     sim = round(similarity(guest.voice, vp.embedding), 3)
     session.voice_similarity = sim
@@ -668,8 +684,17 @@ def _heard(body: LostIn, listener) -> tuple[list[str], list[dict]]:
     if not body.audio:
         return [t for t in [body.text or ""] if t.strip()], []
     wav_b64(body.audio)
-    (plain, t1), (hinted, t2) = agents.parallel((agents.transcribe, body.audio), (listener, body.audio))
+    (plain, t1), (hinted, t2) = agents.parallel(
+        (agents.transcribe, body.audio, body.lang), (listener, body.audio, body.lang)
+    )
     return [t for t in (plain, hinted) if t.strip()], [t1.json(), t2.json()]
+
+
+def _not_heard(trace: list[dict]) -> str:
+    """Nothing usable heard: "unavailable" if Apertus failed on every pass (a technical error), else "not_heard"."""
+    if trace and all(t["result"] == agents.UNAVAILABLE for t in trace):
+        return "unavailable"
+    return "not_heard"
 
 
 def _too_many() -> bool:
@@ -686,7 +711,7 @@ def lost_identify(body: LostIn):
         return {"found": False, "reason": "too_many"}
     texts, trace = _heard(body, agents.transcribe_room)
     if not texts:
-        return {"found": False, "reason": "not_heard", "text": "", "trace": trace}
+        return {"found": False, "reason": _not_heard(trace), "text": "", "trace": trace}
     rooms = {r for t in texts for r in checkin.room_candidates(t)}
     if not rooms:
         return {"found": False, "reason": "no_room", "text": texts[-1], "trace": trace}
@@ -725,7 +750,7 @@ def lost_answer(body: LostIn):
     texts, trace = _heard(body, agents.transcribe_booking)
     if not texts:
         _lost[body.lost or ""] = entry  # nothing heard: the same question stays open
-        return {"found": False, "reason": "not_heard", "text": "", "trace": trace}
+        return {"found": False, "reason": _not_heard(trace), "text": "", "trace": trace}
     matches = [
         g for uid in entry["guests"] if (g := guests.get(uid))
         and any(checkin.answer_matches(entry["question"], t, g.booking) for t in texts)
