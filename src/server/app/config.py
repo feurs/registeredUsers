@@ -84,6 +84,17 @@ GUARD_MODEL = os.environ.get("GUARD_MODEL", ROBOT_MODEL)
 # 8B 83% / 71%. Measured at night, not at demo time: re-run before the demo.
 # Keep 70B only while its median delay is <= 2 s; otherwise go back to apertus-v1-5-8b.
 LISTENER_MODEL = os.environ.get("LISTENER_MODEL", "apertus-v1-5-70b")
+# Speech detector before speech-to-text (Silero VAD v5, MIT, ONNX, in MODELS_DIR; vad.py).
+# A clip with less speech than this is dropped as noise without an Apertus call. Answers can be
+# one short word; commands too ("Ja" to "Shall I call the staff?"). Measured with Piper clips:
+# "check in" sentence 1600 ms, "yes" 480, "ja" 288-320, "zwei eins vier" 672;
+# silence, white noise, knocks, a chord 0, a hum 96.
+VAD_MODEL = MODELS_DIR / os.environ.get("VAD_MODEL", "silero_vad.onnx")
+VAD_MIN_SPEECH_MS = int(os.environ.get("VAD_MIN_SPEECH_MS", 250))
+VAD_MIN_SPEECH_SHORT_MS = int(os.environ.get("VAD_MIN_SPEECH_SHORT_MS", 160))
+# Lip check on the robot screen (MediaPipe Face Landmarker, Apache 2.0). Runs in the browser; the
+# backend only serves the model file from MODELS_DIR (GET /api/models/face_landmarker.task).
+LIP_MODEL = MODELS_DIR / os.environ.get("LIP_MODEL", "face_landmarker.task")
 # Voice template: WeSpeaker ResNet34 (VoxCeleb2, CC BY 4.0), ONNX, in MODELS_DIR.
 VOICE_MODEL = MODELS_DIR / os.environ.get("VOICE_MODEL", "voxceleb_resnet34_LM.onnx")
 # Voice check: cosine similarity of WeSpeaker embeddings that counts as the same voice.

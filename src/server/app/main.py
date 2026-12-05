@@ -19,6 +19,7 @@ import time
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
 from typing import Literal
@@ -173,9 +174,20 @@ def guest_json(g: Guest, with_qr: bool = False) -> dict:
     return data
 
 
+@app.get("/api/models/face_landmarker.task")
+def lip_model():
+    """The lip check's model for the robot screen (it runs in the browser, so no frame leaves it).
+    Served from MODELS_DIR, not a CDN, so the robot also works on-premise or offline."""
+    if not config.LIP_MODEL.exists():
+        raise HTTPException(404, "Lip check model missing: see docs/robot-screen.md (models)")
+    return FileResponse(config.LIP_MODEL, media_type="application/octet-stream", headers={"Cache-Control": "max-age=86400"})
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "listener": config.LISTENER_MODEL, "storage": STORAGE, "voice": voices.info(),
+            "speech_detector": agents.speech_detector.info(),
+            "lip_model": {"model": config.LIP_MODEL.name, "available": config.LIP_MODEL.exists()},
             "prompt": {"file": "app/prompts/robot_phrases.md", "identity_chars": len(prompts.identity())}}
 
 
@@ -441,7 +453,7 @@ def robot_hear(body: HearIn):
     written to disk or logs. An empty text means "no clear speech", or with unavailable: true,
     that Apertus could not be reached (the robot then says it had a technical problem)."""
     wav_b64(body.audio)
-    text, trace = agents.transcribe(body.audio, body.lang)
+    text, trace = agents.transcribe(body.audio, body.lang, short=True)  # answers can be one word
     return {"text": text, "unavailable": trace.result == agents.UNAVAILABLE, "trace": [trace.json()]}
 
 
@@ -598,7 +610,8 @@ def verify_voice(session_id: str, body: HearIn):
     if t_heard.result == agents.UNAVAILABLE:
         return {"needed": True, "match": False, "reason": "unavailable", "tries_left": 3 - session.voice_tries,
                 "trace": [t_heard.json()]}
-    if t_heard.result == agents.WRONG_LANGUAGE and session.voice_repeats < 3:
+    # Noise instead of the sentence (the speech detector heard no voice): also "please repeat", capped.
+    if (t_heard.result == agents.WRONG_LANGUAGE or agents.is_noise(t_heard)) and session.voice_repeats < 3:
         session.voice_repeats += 1
         return {"needed": True, "match": False, "reason": "repeat", "tries_left": 3 - session.voice_tries,
                 "trace": [t_heard.json()]}
@@ -685,7 +698,7 @@ def _heard(body: LostIn, listener) -> tuple[list[str], list[dict]]:
         return [t for t in [body.text or ""] if t.strip()], []
     wav_b64(body.audio)
     (plain, t1), (hinted, t2) = agents.parallel(
-        (agents.transcribe, body.audio, body.lang), (listener, body.audio, body.lang)
+        (lambda a, lang: agents.transcribe(a, lang, short=True), body.audio, body.lang), (listener, body.audio, body.lang)
     )
     return [t for t in (plain, hinted) if t.strip()], [t1.json(), t2.json()]
 

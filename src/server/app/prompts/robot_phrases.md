@@ -4,7 +4,7 @@
 
 *Every robot line has at most two sentences. The code checks this (`src/eval/phrases_check.py`).*
 
-*Built vs. spec: this script is the design target, and the prototype covers only part of it. Built: section 0 (system prompt), 1 (greeting), check-in with card, booking questions, face and voice (2, Branch A, without card activation), lost key with room number, one booking question, face and voice (6–9), Wi-Fi by card on screen (10, 11, 13), hotel information (14), booking questions (15.3), the failed-check line and three-try limit (16.1) and guest types A/B/C. Questions about the stay (check-out, room, breakfast) are built but have no section here; see `docs/robot-screen.md`. Not built: card activation and reactivation, private audio (8, 12), revoking a lost card, real staff paging (mock only) and most of 16.2–16.10. The robot's built-in lines are in `src/client/src/lib/robotText.ts`.*
+*Built vs. spec: this script is the design target, and the prototype covers only part of it. Two flows only, because doors open only with a card: check-in, and a card problem. Built: section 0 (system prompt), 1 (greeting), check-in with card, booking questions, face and voice (2, Branch A, without the lock system), "already checked in" for a card that is already active (2), every card problem (lost, not working, "reactivate my card") as one flow: room number, one booking question, face and voice, then the card is reactivated (6–9; a new card in a real hotel), Wi-Fi by card on screen (10, 11, 13), hotel information (14), booking questions (15.3), the failed-check line and three-try limit (16.1) and guest types A/B/C. Questions about the stay (check-out, room, breakfast) are built but have no section here; see `docs/robot-screen.md`. Not built: the lock system (activation is mocked), Branch B of section 2 (a card problem is section 6), private audio (8, 12), revoking a lost card, real staff paging (mock only) and most of 16.2–16.10. The robot's built-in lines are in `src/client/src/lib/robotText.ts`.*
 
 ## 0. Who the robot is
 
@@ -62,7 +62,15 @@ Now I would like to learn your voice. Please say after me: [text]
 
 Your key card has been successfully activated. You can take it now.
 
+#### Already checked in
+
+*[Built: "I want to check in" with a card that is already active. No checks: nothing is granted. A card that does not work is a card problem (section 6).]*
+
+You're already checked in, and your card is active. If it doesn't open your door, just tell me.
+
 ### Branch B — Card reactivation
+
+*[Not built this way: in the prototype every card problem, also a card that stopped working, goes through section 6.]*
 
 #### Scan card
 
@@ -156,11 +164,11 @@ Your key card has been successfully activated. You can take it now.
 
 ## 6. Persona A — Lost key card
 
-*[Built: the guest says or types the room number, then answers one question about the booking; code finds exactly one guest of that room whose booking fits (1:1, never a search over all faces); then face with liveness and a read-aloud voice check; then the robot "hands out" a single-use key (mock: recorded with the guest as `spare_keys`; the lost card is not revoked in the prototype).]*
+*[Built: the guest says or types the room number, then answers one question about the booking; code finds exactly one guest of that room whose booking fits (1:1, never a search over all faces); then face with liveness and a read-aloud voice check; then the card is reactivated (a new card in a real hotel; mock: recorded with the guest as `spare_keys`). The same flow serves a card that stopped working.]*
 
 ### Request guest details
 
-Sorry to hear that. What is your room number?
+Sure, I'll help after a quick check. What is your room number?
 
 **Guest:** `[room_number]`
 
@@ -180,11 +188,11 @@ Now please slowly turn your head to the left, then to the right.
 
 For voice verification, please read the following text aloud: [text]
 
-### Verification successful — Single-use card issued
+### Verification successful — Key card reactivated
 
 *[After all checks pass, revoke the lost key card, confirm revocation is effective, then issue a single-use key card. If either operation fails, use section 16.6; do not announce success.]*
 
-Thanks, it's you. Here is a single-use key for room [room].
+Thanks, it's you. Your key card for room [room] has been reactivated.
 
 ### Verification failed
 
@@ -196,7 +204,7 @@ Thanks, it's you. Here is a single-use key for room [room].
 
 ### Request guest details
 
-Sorry to hear that. Please type your room number.
+Sure, I'll help after a quick check. Please type your room number.
 
 **Guest (keyboard input):** `[room_number]`, then the answer to one booking question (15.3)
 
@@ -212,11 +220,11 @@ Now slowly turn your head to the left, then to the right.
 
 *Use the shared keyboard-based security-question module in section 15.3. All required answers and face verification must pass.*
 
-### Verification successful — Single-use card issued
+### Verification successful — Key card reactivated
 
 *[After all checks pass, revoke the lost key card, confirm revocation is effective, then issue a single-use key card. If either operation fails, use section 16.6; do not announce success.]*
 
-Thanks, it's you. Here is a single-use key for room [room].
+Thanks, it's you. Your key card for room [room] has been reactivated.
 
 ### Verification failed
 
@@ -228,7 +236,7 @@ Thanks, it's you. Here is a single-use key for room [room].
 
 ### Request guest details
 
-Sorry to hear that. What is your room number?
+Sure, I'll help after a quick check. What is your room number?
 
 **Guest (voice input):** `[room_number]`, then the answer to one booking question (15.3)
 
@@ -252,11 +260,11 @@ Please turn towards my voice and lift your head a little. Then slowly turn your 
 
 For voice verification, please repeat after me: [text]
 
-### Verification successful — Single-use card issued
+### Verification successful — Key card reactivated
 
 *[After all checks pass, revoke the lost key card, confirm revocation is effective, then issue a single-use key card. If either operation fails, use section 16.6; do not announce success.]*
 
-Thanks, it's you. A single-use key for room [room] is in the slot right in front of you.
+Thanks, it's you. Your key card for room [room] has been reactivated.
 
 ### Verification failed
 
@@ -266,7 +274,7 @@ Thanks, it's you. A single-use key for room [room] is in the slot right in front
 
 ### Request guest details
 
-Sorry to hear that. What is your room number?
+Sure, I'll help after a quick check. What is your room number?
 
 **Guest:** `[room_number]`
 
@@ -286,11 +294,11 @@ Now slowly turn your head to the left, then to the right.
 
 *Use the shared keyboard-based security-question module in section 15.3. All required answers and face verification must pass.*
 
-### Verification successful — Single-use card issued
+### Verification successful — Key card reactivated
 
 *[After all checks pass, revoke the lost key card, confirm revocation is effective, then issue a single-use key card. If either operation fails, use section 16.6; do not announce success.]*
 
-Thanks, it's you. Here is a single-use key for room [room].
+Thanks, it's you. Your key card for room [room] has been reactivated.
 
 ### Verification failed
 

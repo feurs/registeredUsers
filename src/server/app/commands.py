@@ -15,7 +15,15 @@ Tried and dropped: an Apertus agent classifying the intent straight from the aud
 import re
 import unicodedata
 
-from .checkin import normalise
+from .checkin import normalise as _normalise
+
+
+def normalise(text: str) -> str:
+    """Lower case, ASCII, words only, with contractions joined again: the shared normalise turns
+    "doesn't" into "doesn t", and the rules below are written as "doesnt", "dont", "cant", "wont".
+    Without this, "my card doesn't work" missed the card service and "I don't want to check in"
+    started a check-in."""
+    return re.sub(r"\b(\w+n) t\b", r"\1t", _normalise(text))
 
 
 def _words(*phrases: str) -> re.Pattern:
@@ -25,16 +33,28 @@ def _words(*phrases: str) -> re.Pattern:
 LOST_KEY = re.compile(
     r"\b(lost|lose|cant find|can not find|cannot find|forgot|left)\b.{0,25}\b(key|card|keycard)s?\b|"
     r"\blocked (myself )?out\b|\b(key|card|keycard)s? (is|are) (gone|missing)\b|\b(key|card|schluessel|karte)\b.{0,25}\b(verloren|vergessen|weg)\b|"
-    r"\b(verloren|vergessen)\b.{0,25}\b(schluessel|karte)\b|\bausgesperrt\b|\bno key\b|\bkein(en)? schluessel\b"
+    r"\b(verloren|vergessen)\b.{0,25}\b(schluessel|karte)\b|\bausgesperrt\b|\bno key\b|\bkein(en)? schluessel\b|"
+    # Getting into the room without a key ("can you help me get in the room", "I can't get into my room"):
+    # the same service. Speech-to-text often mangles "keys" ("case", "kiss"); without this, only the router
+    # model saw it, and the guard model flagged "get me in the room" as social engineering, so a router
+    # miss or timeout refused a real guest. Safe for anyone: room number, booking question, face and
+    # voice still follow.
+    r"\b(can ?t|cannot|can not|could ?n ?t|could not|unable to) (get|go) (back )?(in|into|inside)\b.{0,12}\b(room|door)\b|"
+    r"\b(get|let) me (back )?(in|into|inside)\b.{0,12}\broom\b|\bget (back )?(in|into|inside) (my|the|our) room\b|"
+    r"\b(komme|komm|kommen)\b.{0,20}\bnicht\b.{0,12}\b(in|ins)\b.{0,10}\bzimmer\b|"
+    r"\b(ins|in (mein|das|unser)) zimmer\b.{0,10}\b(zu )?(kommen|rein|hinein)\b"
 )
 
-# "My card stopped working", "please reactivate my key": the card service (script section 2). Activation
-# runs the robot check-in; a guest whose face is already saved gets the verification, then reactivation.
-CARD_SERVICE = re.compile(
-    r"\b(re ?)?activat\w*|\b(re ?)?aktivier\w*|"
+# Two flows only (doors open only with a card): check-in, and a card problem. Every card problem - lost,
+# "my card stopped working", "please reactivate my key" - is the lost-key flow (room number, booking
+# question, face, voice), which ends with the card reactivated (a new card in a real hotel).
+CARD_PROBLEM = re.compile(
+    r"\bre ?activat\w*|\bre ?aktivier\w*|"
     r"\b(key|card|keycard)s? (doesnt|does not|isnt|is not|wont|will not|stopped|has stopped|no longer) work\w*|"
     r"\b(karte|schluessel|zimmerkarte|keycard)\b.{0,15}\b(geht|funktioniert)\b.{0,10}\bnicht\b"
 )
+# "Please activate my card": the card from reception, so the check-in (it activates the card).
+CARD_ACTIVATE = re.compile(r"\bactivat\w*|\baktivier\w*")
 
 # Topics decided by code before any agent (script sections 10-14).
 WIFI = re.compile(r"\b(wi ?fi|wlan|wireless|internet|hotspot)\b")
@@ -100,10 +120,10 @@ def rule_intent(text: str, strict: bool = False) -> str | None:
     """check_in / staff / no from keywords, or None. Check-in words win ("the receptionist told
     me to check in"); "no" only when nothing else matched."""
     t = normalise(unicodedata.normalize("NFC", text))
-    if LOST_KEY.search(t):
-        return "lost_key"
-    if CARD_SERVICE.search(t):
-        return "card"  # activate / reactivate the room card (before the negation check: "doesn't work")
+    if LOST_KEY.search(t) or CARD_PROBLEM.search(t):
+        return "lost_key"  # any card problem (before the negation check: "doesn't work")
+    if CARD_ACTIVATE.search(t):
+        return "activate"  # activate the card from reception = the check-in
     negated = re.search(r"\b(dont|do not|nicht|kein)\b", t)
     if EXPLICIT_CHECKIN.search(t) and not negated:
         return "check_in"
@@ -120,10 +140,9 @@ def rule_intent(text: str, strict: bool = False) -> str | None:
 
 def decide(rule: str | None, router: str | None) -> str:
     """Combine the signals. Returns lost_key / check_in / staff / no / question / greeting / yes / unclear.
-    Rule "card" = card service (activate / reactivate), from CARD_SERVICE."""
-    if rule == "card":
-        # "My card stopped working": the card is there, so it is the card service, not a lost key
-        # (the router tends to say lost_key here).
+    Rule "activate" = activate the card from reception (CARD_ACTIVATE): the check-in."""
+    if rule == "activate":
+        # "Please activate my card": the router tends to say lost_key here, but it is the check-in.
         return "check_in"
     if "lost_key" in (rule, router):
         return "lost_key"

@@ -10,7 +10,7 @@ The repo follows a fixed hackathon template: **don't rename or move** `README.md
 
 ## Commands
 
-Requirements: Node 20.19+, `uv` (installs Python itself), a webcam. ONNX models must be downloaded into `models/` first (git-ignored); the curl commands are in `docs/face-match.md` (YuNet + SFace) and `docs/tts.md` (Piper voices).
+Requirements: Node 20.19+, `uv` (installs Python itself), a webcam. ONNX models must be downloaded into `models/` first (git-ignored); the curl commands are in `docs/face-match.md` (YuNet + SFace), `docs/tts.md` (Piper voices) and `docs/robot-screen.md` (WeSpeaker voice template, Silero speech detector, MediaPipe face landmarker for the lip check).
 
 ```bash
 # Local MongoDB (guest storage; .env.local: MONGODB_CONNECTION_URL=mongodb://127.0.0.1:27017)
@@ -49,7 +49,7 @@ There is no unit test suite and no Python linter. Backend API docs: http://127.0
 
 Client routes: `/` robot screen (`Robot.tsx`; `/?staff` shows settings and the agents panel, `/?debug` also the camera feed), `/guests` (test page: add a guest, get the QR), `/reception` (simulated desk: issues cards, records consent), `/verify` (card → face + liveness), `/lab` (raw face match + Apertus frame descriptions), `/home`.
 
-Config is read from the environment, falling back to `.env.local` / `.env` in the **repo root** (both `src/server/app/config.py` and `ask.mjs` load it). Apertus: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_NAME` (template-mandated names; `APERTUS_ENDPOINT` / `APERTUS_API_KEY` are fallbacks). All tunables are in `config.py` (verify/yaw thresholds, `PRESENCE_MIN_FACE`, `VOICE_THRESHOLD`, `ROBOT_MODEL`, `GUARD_MODEL`, `STAY_MODEL`, `LISTENER_MODEL`, model and voice file names).
+Config is read from the environment, falling back to `.env.local` / `.env` in the **repo root** (both `src/server/app/config.py` and `ask.mjs` load it). Apertus: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_NAME` (template-mandated names; `APERTUS_ENDPOINT` / `APERTUS_API_KEY` are fallbacks). All tunables are in `config.py` (verify/yaw thresholds, `PRESENCE_MIN_FACE`, `VOICE_THRESHOLD`, `ROBOT_MODEL`, `GUARD_MODEL`, `STAY_MODEL`, `LISTENER_MODEL`, `VAD_MIN_SPEECH_MS`, model and voice file names).
 
 ## Architecture
 
@@ -64,7 +64,7 @@ Two processes: the browser only talks to Vite, which proxies `/api` to the Pytho
 4. Verify: frames stream to `POST /api/verify/{session}/frame`. `VerifySession.record()` runs a server-side liveness challenge (straight → left/right in random order → straight) using yaw from YuNet's 5 landmarks, plus 1:1 cosine matching of straight-ahead frames (`SFACE_THRESHOLD` = 0.363). The client only renders `status`.
 5. Voice (with voice consent): at enroll the guest reads a sentence and only a 256-d WeSpeaker embedding is kept. At verify the guest reads a fresh random sentence (`/phrase`, `/voice`): the transcript must contain its key words and the voice must match (`VOICE_THRESHOLD`). `/api/verify/{session}/complete` then issues a short-lived one-shot token.
 
-**Robot flows** (details in `docs/robot-screen.md`): spoken or typed input goes to `POST /api/robot/command`, which returns an action (start_checkin, question, lost_key, call_staff, …). Public hotel information is answered by the hotel agent without any check. Questions about the stay are answered by `POST /api/robot/ask` only with a verify token, from that guest's mock booking (`booking.py`). Wi-Fi: `POST /api/wifi` shows SSID and password for a valid card of a checked-in guest (card only, no face or voice). Lost key: `POST /api/lost/identify` (room number) → `POST /api/lost/answer` (one booking question, 1:1, throttled) → face + voice → `POST /api/keys/spare` records a single-use key (mock dispenser). At most three failed checks per guest, then staff.
+**Robot flows** (details in `docs/robot-screen.md`): spoken or typed input goes to `POST /api/robot/command`, which returns an action (start_checkin, question, lost_key, call_staff, …). Public hotel information is answered by the hotel agent without any check. Questions about the stay are answered by `POST /api/robot/ask` only with a verify token, from that guest's mock booking (`booking.py`). Wi-Fi: `POST /api/wifi` shows SSID and password for a valid card of a checked-in guest (card only, no face or voice). Two flows only (doors open only with a card): check-in (a card that is already active just gets "already checked in"), and every card problem (lost, not working, reactivate) as the lost-key flow: `POST /api/lost/identify` (room number) → `POST /api/lost/answer` (one booking question, 1:1, throttled) → face + voice → `POST /api/keys/spare` records the card reactivation (mock lock system). At most three failed checks per guest, then staff.
 
 **System prompt and script:** `src/server/app/prompts/robot_phrases.md` is the team's dialogue script. Its section 0 ("Who the robot is") is the robot's system prompt; `app/prompts.py` reads it (re-read on file change) and the two agents that write free text for guests (stay, hotel) get it. Most other sections are design spec, not built; the file header lists what is built. `prompts.limit_sentences` cuts any Apertus reply to two sentences / 180 chars. Built-in robot lines live in `robotText.ts`; run `phrases_check.py` after changing either file.
 

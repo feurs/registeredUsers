@@ -19,6 +19,11 @@ type Props = {
   robotBusy: boolean
   /** Asleep or no face in view: the robot does not listen. */
   nobody: boolean
+  /** Lip check: on/off, its live state ("facing the robot · lips moving"), and why the last sound was dropped. */
+  lipOn: boolean
+  onLip: () => void
+  lipStatus: string
+  dropped: string
   lastHeard: string | null
   voiceOn: boolean
   onVoice: () => void
@@ -89,6 +94,24 @@ export default function SettingsPanel(p: Props) {
           {p.nobody ? t.meterNobody : p.robotBusy ? t.meterRobot : p.hearing ? t.meterHearing : t.meterQuiet}
         </span>
         <span className="meta">{t.meterHint}</span>
+      </div>
+
+      <div className="settings__row settings__row--inline">
+        <span>{t.lipCheck}</span>
+        <button type="button" className={`btn${p.lipOn ? ' btn--primary' : ''}`} onClick={p.onLip}>
+          {p.lipOn ? t.on : t.off}
+        </button>
+      </div>
+      <div className="settings__row">
+        <span className={`settings__state${p.lipOn && p.lipStatus.endsWith(t.lipMoving) ? ' settings__state--on' : ''}`}>
+          {p.lipStatus}
+        </span>
+        {p.dropped && (
+          <span className="meta">
+            {t.lastDropped}: {p.dropped}
+          </span>
+        )}
+        <span className="meta">{t.lipHint}</span>
       </div>
 
       <label className="settings__row">

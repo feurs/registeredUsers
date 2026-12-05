@@ -10,13 +10,14 @@ main.py decides what happens. No agent sees guest data, and none can grant anyth
     listener     guest's speech (WAV) -> transcript (Apertus audio input as speech-to-text)
 """
 
+import base64
 import re
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 
-from . import apertus, config, prompts
+from . import apertus, config, prompts, vad
 
 LANGUAGES = {"en": "English", "de": "German"}
 _pool = ThreadPoolExecutor(max_workers=4)
@@ -351,11 +352,13 @@ LISTENER_BOOKING = (
 
 
 def transcribe_room(wav_b64: str, lang: str | None = None) -> tuple[str, Trace]:
-    return transcribe(wav_b64, lang, context=LISTENER_ROOM, model=config.ROBOT_MODEL, name="listener (room number)")
+    return transcribe(wav_b64, lang, context=LISTENER_ROOM, model=config.ROBOT_MODEL, name="listener (room number)", short=True)
 
 
 def transcribe_booking(wav_b64: str, lang: str | None = None) -> tuple[str, Trace]:
-    return transcribe(wav_b64, lang, context=LISTENER_BOOKING, model=config.ROBOT_MODEL, name="listener (booking answer)")
+    return transcribe(
+        wav_b64, lang, context=LISTENER_BOOKING, model=config.ROBOT_MODEL, name="listener (booking answer)", short=True
+    )
 
 
 # The guest speaks English or German. Sometimes the model still writes another script
@@ -365,6 +368,15 @@ _OTHER_SCRIPTS = ("CYRILLIC", "GREEK", "ARABIC", "HEBREW", "CJK", "HIRAGANA", "K
 
 
 WRONG_LANGUAGE = "wrong language"  # Trace result when the transcript was dropped for its script
+SPEECH_DETECTOR = "speech detector (Silero VAD)"  # Trace agent when a clip was dropped as noise, before Apertus
+
+# Runs before every transcription (vad.py). Without the model file every clip passes, as before.
+speech_detector = vad.SpeechDetector(config.VAD_MODEL)
+
+
+def is_noise(trace: Trace) -> bool:
+    """The clip was dropped by the speech detector: noise, not a guest's words, and no Apertus call."""
+    return trace.agent == SPEECH_DETECTOR
 UNAVAILABLE = "unavailable"  # Trace result when the gateway failed: a technical error, not "not heard"
 
 
@@ -383,8 +395,12 @@ def transcribe(
     context: str = "",
     model: str | None = None,
     name: str | None = None,
+    short: bool = False,
 ) -> tuple[str, Trace]:
     """Apertus v1.5 takes audio input directly; we use it as the robot's ears.
+    First the local speech detector (vad.py): a clip with less speech than VAD_MIN_SPEECH_MS
+    (VAD_MIN_SPEECH_SHORT_MS with short=True, for one-word answers) is noise: "" with agent
+    SPEECH_DETECTOR, and no Apertus call.
     lang (the robot's screen language) is only a hint: the guest may still answer in the other one.
     Only 70B gets it: 8B returned the hint itself as the transcript in ~1 of 4 test clips.
     Never put the sentence the guest must read into the prompt: the model would copy it, and the
@@ -393,6 +409,14 @@ def transcribe(
     it is dropped like no speech, so the robot asks the guest to repeat.
     Waits config.LISTENER_TIMEOUT; a 70B timeout falls back to 8B once. At most one extra call.
     Gateway errors give "" with result UNAVAILABLE, so callers can tell them from "not heard"."""
+    if speech_detector.available:
+        need = config.VAD_MIN_SPEECH_SHORT_MS if short else config.VAD_MIN_SPEECH_MS
+        try:
+            got, vad_ms = speech_detector.speech_ms(base64.b64decode(wav_b64))
+        except (ValueError, vad.VoiceError):
+            got, vad_ms = 0, 0  # unreadable audio: nothing to transcribe either
+        if got < need:
+            return "", Trace(SPEECH_DETECTOR, f"no speech: {got} ms of voice, needs {need}", vad_ms)
     started = time.perf_counter()
     name = name or ("listener (hint)" if hint else "listener")
     small, large = config.APERTUS_MODELS

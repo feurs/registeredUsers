@@ -81,24 +81,27 @@ card of a checked-in guest shows network and password on the screen (`POST /api/
 `WIFI_SSID` / `WIFI_PASSWORD`), cleared after 30 s. A blind guest (type C) is not told the password aloud in
 the lobby; staff help instead.
 
-**Card activation and reactivation (script section 2).** "I want to check in" / "please activate my card":
-the robot check-in below ends with "Your key card has been successfully activated." "My card stopped working"
-/ "please reactivate it" for a guest whose face is already saved: face + liveness + voice, then "Your key card
-has been successfully reactivated." (mock lock system).
+**Two flows, because doors open only with a card.** (1) **Check-in** ("I want to check in", "please activate my
+card"): the robot check-in below ends with "Your key card has been successfully activated." A card that is already
+active gets "You're already checked in, and your card is active. If it doesn't open your door, just tell me." (no
+checks: nothing is granted). (2) **A card problem**: lost, "my card stopped working", "please reactivate my card",
+"help me get into my room". All go to the lost-key flow (3. below), which ends with the card reactivated (a new card
+in a real hotel; mock lock system).
 
 **At most three failed checks (script 16.1).** Failed verifications are counted per guest across sessions
 (`VERIFY_MAX_FAILS`, cleared by a success or after `VERIFY_FAILS_RESET` s). At the limit the robot says
 "The maximum number of verification attempts has been reached…" and starts no new check.
 
-**3. Lost key.** "I lost my key card" (EN/DE, also "locked out", "Schlüssel verloren"). No card, so the robot asks
+**3. Lost key / card problem.** "I lost my key card", "my card doesn't work" (EN/DE, also "locked out", "Schlüssel
+verloren", "Karte geht nicht"). The robot does not rely on the card, so it asks
 two simple things, one at a time (said, or typed by type B; the keyboard opens only for type B):
 "What is your room number?" (`/api/lost/identify`), then one booking question that every guest of that room can
 answer (`/api/lost/answer`). It always asks the question, so the robot never tells whether a room is occupied.
 Code needs exactly one guest of that room whose booking fits the answer (two 70B transcripts in parallel: plain,
 and hinted for numbers; digits or words, EN/DE). Surnames were dropped: speech-to-text mangled them.
 Then the same face + liveness + read-aloud voice check as for questions. Only then
-`/api/keys/spare` records a single-use spare key (mock dispenser) and the robot says "Here is a single-use key for
-room 214." The answer never contains a name and "not found" does not say which part was wrong; after 8 failed
+`/api/keys/spare` records the reactivation (mock lock system) and the robot says "Thanks, it's you. Your key card for
+room 214 has been reactivated." The answer never contains a name and "not found" does not say which part was wrong; after 8 failed
 lookups a minute, lookups stop for a minute. Three tries, then "Sorry, I couldn't find your booking."
 A failed check never announces a staff call.
 
@@ -124,7 +127,7 @@ which also turns on the text.
 
 Two signals; code decides (`commands.py`, `main.command`):
 1. **Keyword rules** (EN/DE). Only explicit words start a check-in: "check in", "einchecken", "register",
-   "activate my card", "my card stopped working". Sound-alikes such as "chicken" or "check him" are **not** rules
+   "activate my card". Card problems ("my card stopped working", "reactivate my card") are the lost-key flow. Sound-alikes such as "chicken" or "check him" are **not** rules
    any more: they made false starts. A bare "yes", "ja", "okay" or "gerne" is not a check-in either; the robot asks
    "What would you like to know?" instead.
 2. the **router** agent on the transcript (its prompt says the same: a bare yes is `unclear`).
@@ -132,7 +135,8 @@ Two signals; code decides (`commands.py`, `main.command`):
 The second, hinted transcript was dropped: it invented check-ins from noise. One Apertus speech-to-text call per turn.
 Anything unclear gets a question back, never an action.
 
-A card problem ("my card stopped working") always goes to check-in / reactivation, before lost key. The guard's **rules** always
+Contractions are joined before the rules ("doesn't" → "doesnt"), so "my card doesn't work" and "I don't want to check
+in" match as meant. The guard's **rules** always
 block; the guard **model** blocks only answers (it flagged "Yes." and "Nein danke" as attacks in tests).
 
 Measured with `src/eval/commands_eval.py` (Piper voices, 11 EN/DE ways to say "check in" + 33 other phrases, two
@@ -153,10 +157,33 @@ not a refusal. Synthetic voices only: real guests, accents and hall noise still 
 
 `useMicLevel.ts` cuts the guest's utterance: it starts when the voice gets loud (keeping the 0.4 s before), and ends
 after a **pause** (default 1.3 s, settable). It is sent as a 16 kHz WAV to `POST /api/robot/hear` (Apertus audio input),
-held in memory only. Shorter than 0.3 s of voice = a cough or a knock, dropped; 12 s without a pause = noise, dropped.
+held in memory only. 12 s without a pause = noise, dropped.
 **Half duplex:** while the robot talks or thinks (+0.5 s) it does not listen, so it never hears itself. Echo
-cancellation is off (it turned the input down after the first spoken line). Default sensitivity is low (4 of 10)
-for noisy halls. **`/?staff` → ⚙** shows the microphone list, sensitivity, the pause, a live level meter with the
+cancellation is off (it turned the input down after the first spoken line). Default sensitivity is low (3 of 10)
+for noisy halls.
+
+**Is someone talking to the robot?** Four checks, so room noise and other people's voices do not reach Apertus:
+
+1. **Someone close.** The microphone listens only while a *close* face was seen in the last 2.5 s (at least
+   `PRESENCE_MIN_FACE` wide, the same as for waking up), not any face in the background. A guest who cannot see
+   the screen (type C) may not face the camera well: any face is enough for them.
+2. **Loud and long enough** (browser, `useMicLevel.ts`). At least 0.35 s of loud voice for a command, 0.25 s for
+   an answer (one word, e.g. "zwei"); and the loudest moment must reach 1.6 times the speech threshold
+   (a voice close to the robot does; chatter and fans that only just cross it do not).
+3. **A human voice** (server, `app/vad.py`, Silero VAD). Before any Apertus call, every clip is checked for speech
+   in 32 ms windows. Less than `VAD_MIN_SPEECH_MS` (250 ms) of speech, or `VAD_MIN_SPEECH_SHORT_MS` (160 ms) for
+   answers, is noise: dropped, no gateway call. The agents panel shows it as "speech detector (Silero VAD)".
+   Piper test clips: a "check in" sentence 1600 ms of speech, "yes" 480, "ja" 288–320; silence, white noise,
+   knocks and a chord 0, a hum 96. Takes 2–8 ms. Without the model file the check is skipped.
+4. **The face on camera is the one talking** (browser, `useLipMotion.ts`, MediaPipe Face Landmarker). About 20
+   times a second, for the closest face: is it facing the robot (nose between the cheeks and between forehead
+   and chin), and do the lips move (inner-lip gap / mouth width changing by more than 0.05 within 0.4 s)?
+   Recording starts only if the lips moved in the last 0.6 s (the 0.4 s before the sound are kept anyway), and a
+   clip is sent only if the lips moved for at least 30% of it. Someone talking off camera, or behind a guest who
+   stands still, is dropped. Runs in the browser on the robot's own video; frames and face points are dropped
+   right away. Off for type C guests (they may not face the camera); staff can switch it off in **⚙ → Lip check**
+   (masks, beards, bad light), which also shows "facing the robot · lips moving" live and why the last sound was
+   dropped. If the model cannot load, the robot falls back to checks 1–3. Not yet measured on real people. **`/?staff` → ⚙** shows the microphone list, sensitivity, the pause, a live level meter with the
 speech threshold, and the last transcript, for tuning on site.
 
 ## The robot's script and system prompt
@@ -265,6 +292,8 @@ Real voices (accents, Swiss German, hall noise) go in `src/eval/real_clips/` (gi
 | Model | Role | License | Size | Download |
 |---|---|---|---|---|
 | WeSpeaker ResNet34-LM (`voxceleb_resnet34_LM.onnx`) | voice template, 256-d speaker embedding | CC BY 4.0 (trained on VoxCeleb2) | 26 MB | `curl -L -o models/voxceleb_resnet34_LM.onnx https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/main/voxceleb_resnet34_LM.onnx` |
+| Silero VAD v5 (`silero_vad.onnx`) | speech detector before speech-to-text | MIT | 2.3 MB | `curl -L -o models/silero_vad.onnx https://github.com/snakers4/silero-vad/raw/v5.1.2/src/silero_vad/data/silero_vad.onnx` |
+| MediaPipe Face Landmarker (`face_landmarker.task`) | lip check in the browser (served by `GET /api/models/face_landmarker.task`) | Apache 2.0 | 3.7 MB | `curl -L -o models/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task` |
 
 Sanity check on the two Piper voices (3 sentences each): same voice 0.68–0.86 cosine, other voice 0.05–0.12.
 Not yet measured on real people; the threshold for night verification is still to be set.
