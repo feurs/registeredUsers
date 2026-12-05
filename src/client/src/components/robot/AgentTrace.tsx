@@ -42,7 +42,7 @@ export default function AgentTrace({
           ×
         </button>
       </header>
-      <p className="meta">Each agent is a separate Apertus 8B call with one job. Agents label; code decides.</p>
+      <p className="meta">Each agent is a separate Apertus v1.5 call with one job. Agents label; code decides.</p>
       <ol className="agents__list">
         <AnimatePresence initial={false}>
           {[...entries].reverse().map((e) => (
