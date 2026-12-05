@@ -350,7 +350,10 @@ def _echo(text: str) -> bool:
 # Lost key: the guest says their room number and surname. On 4 test phrases this hint with 70B
 # got all rooms and names right; plain 8B got 2 ("Room eight zero one" -> "Liam ate cereal").
 # These contexts follow the model's base prompt (LISTENER or LISTENER_8B).
-LISTENER_ROOM = " Context: a hotel guest is telling the robot their room number. Write numbers as digits."
+LISTENER_ROOM = (
+    " Context: a hotel guest is telling the robot their room number, or that they do not remember it. "
+    "Write numbers as digits."
+)
 LISTENER_BOOKING = (
     " Context: a hotel guest answers a question about their booking (digits of a phone number, a country, "
     "a number of people, or a date). Write numbers as digits."

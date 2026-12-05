@@ -264,12 +264,13 @@ export const api = {
     request<RobotReply>('/api/robot/command', input),
   /** Questions about the stay: verify (face frames via verifyFrame, voice here), then ask with the token. */
   /** Lost card, step 1: the room number (said or typed). Always starts a face check (verifyFrame),
-   *  compared with that room's guests only, so the reply never tells whether the room is occupied. */
+   *  compared with that room's guests only, so the reply never tells whether the room is occupied.
+   *  "I don't remember" instead: open_search, the face is compared with every checked-in guest. */
   lostIdentify: (input: { audio?: string; text?: string; lang: Lang }) =>
     request<
       { text?: string; trace?: AgentTrace[] } & (
         | { next: null; reason: 'not_heard' | 'unavailable' | 'no_room' | 'too_many' }
-        | { next: 'verify'; session: string; reason?: undefined }
+        | { next: 'verify'; session: string; open_search: boolean; reason?: undefined }
       )
     >('/api/lost/identify', input),
   /** Lost card after the face, for a guest without a voice template (type B always): one booking question. */

@@ -241,6 +241,9 @@ class VerifySession:
     # room; the first matching straight-ahead frame sets user_id, 1:1 from there. A guest without a
     # voice template (type B always) answers one booking question instead of the voice check.
     candidates: list[str] | None = None
+    # The guest did not remember the room: candidates are all checked-in guests (1:N), so the best
+    # match must also lead the second best by LOST_OPEN_MARGIN (main.pick_by_face).
+    open_search: bool = False
     question_needed: bool = False
     question: str | None = None
     question_ok: bool = False

@@ -136,9 +136,12 @@ verloren", "Karte geht nicht"). The robot only manages room cards, so "lost acce
 and so do the usual mishearings of "card" ("cart", "kart"); "lost access to the Wi-Fi" stays a Wi-Fi question. There is no card, so the person is identified by face and voice, not by facts:
 1. "What is your room number?" (`/api/lost/identify`; said, or typed by type B, two 70B transcripts in parallel).
    The room number is only a lookup: it starts a face check whatever the room, so the robot never tells whether a room
-   is occupied.
+   is occupied. A guest who does not remember it ("I don't remember", "weiss ich nicht", `checkin.forgot_room`) gets an
+   open search: the face is compared with every checked-in guest. A room number said as well wins.
 2. Face with the head-turn liveness check, compared only with the checked-in guests of that room. The first
    straight-ahead frame that matches one of them picks the guest; every later frame must be that guest (1:1).
+   Open search (1:N over all guests): the best match must also lead the second best by `LOST_OPEN_MARGIN` (0.05),
+   else no one is picked. The voice or booking question after it is 1:1 as usual.
    A face that matches nobody times out like a failed check, without saying why.
 3. Only now does the robot know who it is (`guest` in the frame reply: type, what comes next):
    - with a voice template (A, C): reads a fresh sentence aloud (C: repeats it), transcript + voice must match;
