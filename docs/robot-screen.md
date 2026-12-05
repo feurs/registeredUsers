@@ -91,17 +91,19 @@ never phone or country), in one short sentence. Follow-up questions use the toke
 card-level token never reactivates a card (`/api/keys/spare` needs the full check below).
 
 **The full check** (card problems: lost, not working, reactivate; see below): room number or card → face with a head-turn liveness challenge (every frame must be the guest; a face leaving the camera
-restarts it) → voice: the guest reads aloud a fresh random sentence shown on the screen ("The golden owl sings
-near the harbour."). Blind guests (type C) hear it from the robot and repeat it from memory, so they get the short
-check-in sentence (5 words, "The golden owl sings tonight."), spoken slower than other lines (Piper speed 0.75), and
-1.0 s of voice is enough (1.5 s for the others). At least 3 of its 4 key words must be in the transcript, also
-inside a word the transcript joined ("kleinzüge" holds "Züge") (so a recording from the lobby does not work).
-Too little voice, or half a sentence (fewer words than its 4 key words), is "please repeat" and uses no try (at most 3 times).
-A failed try (wrong words, voice not matching, too short) gets a **new sentence** for the next one, made by the server
-and sent back with the result: a misheard word does not fail twice, and a known sentence gives no time to prepare a
-recording. Noise, half a sentence or a gateway error keep the same sentence. During the sentence the microphone waits for 2.2 s of silence, not 1.3 s: guests pause between the words they recall, and a cut-off half sentence used to fail the word check. The staff panel shows how many key words were heard ("wrong, 2 of 4 key words"). Measured with Piper (5 Dec, 5-word sentences): EN 18/20,
-DE 25/30 after replacing often misheard words (Tiger, Eulen, hellen, singen); before, about 16/24. In the same
-clip the voice must also match the template (WeSpeaker, cosine ≥ `VOICE_THRESHOLD`). Type B cannot speak, so
+restarts it) → voice: the guest reads aloud fresh random digits shown on the screen ("4 7 2 9 1 8"; no 0, never
+the same digit twice in a row). Blind guests (type C) hear 4 digits from the robot and repeat them from memory,
+spoken slower than other lines (Piper speed 0.75). All but one digit must be in the transcript, in order (numerals,
+number words EN/DE/Swiss German, or homophones like "for" and "ate"); a transcript with many more digits counts as
+none (so a recording from the lobby does not work). 1.0 s of voice is enough. The listener is told only that digits
+are spoken, never which ones. Digits replaced read-aloud sentences on 5 Dec: with real voices the listener often
+got 0-1 of a sentence's 4 key words.
+Too little voice, or missing digits, is "please repeat" and uses no try (at most 3 times).
+A failed try (wrong digits, voice not matching, too short) gets **new digits** for the next one, made by the server
+and sent back with the result: a known challenge gives no time to prepare a recording. Noise, missing digits or a
+gateway error keep the same ones. The microphone waits for 2.2 s of silence, not 1.3 s, so a pause does not cut the
+clip. The staff panel shows the transcript and how many digits were heard ("wrong, 3 of 6 digits, heard "4 7 …"").
+In the same clip the voice must also match the template (WeSpeaker, cosine ≥ `VOICE_THRESHOLD`). Type B cannot speak, so
 instead of the voice they type the answer to one booking question (`/api/verify/{id}/question`, `/answer`; one
 try, as in the lost-card flow) →
 `/api/verify/{id}/complete` issues a verified token (one per check, fixed 120 s): it reactivates the card and also
@@ -144,7 +146,7 @@ and so do the usual mishearings of "card" ("cart", "kart"); "lost access to the 
    else no one is picked. The voice or booking question after it is 1:1 as usual.
    A face that matches nobody times out like a failed check, without saying why.
 3. Only now does the robot know who it is (`guest` in the frame reply: type, what comes next):
-   - with a voice template (A, C): reads a fresh sentence aloud (C: repeats it), transcript + voice must match;
+   - with a voice template (A, C): says fresh digits aloud (C: repeats them), transcript + voice must match;
    - without one (type B always; A or C without voice consent or whose voice failed at check-in): one booking
      question from that guest's booking (`/api/verify/{id}/question`, `/answer`), typed by B, said by A and C.
      One try.
@@ -353,7 +355,7 @@ Not yet measured on real people; the threshold for night verification is still t
 `POST /api/robot/command` (audio *or* text, lang, context menu/chat) → action: start_checkin / question / greet / refuse / call_staff / decline / clarify / not_heard / unavailable, plus transcript and trace.
 `POST /api/robot/hear` (base64 WAV, lang) → text + unavailable + trace (used for spoken answers).
 `POST /api/enroll/{session}/voice` (base64 WAV) → voice sample saved (403 without voice consent).
-`POST /api/verify/{session}/phrase` (lang) → a fresh sentence · `POST /api/verify/{session}/voice` (base64 WAV of it) → sentence read? voice matches? (reason `repeat` / `unavailable`: speech-to-text failed, no try used) · `POST /api/verify/{session}/complete` → token if face (liveness) and voice passed · `POST /api/robot/ask` (token, text) → the stay agent's answer.
+`POST /api/verify/{session}/phrase` (lang) → fresh digits · `POST /api/verify/{session}/voice` (base64 WAV of it) → digits read? voice matches? (reason `repeat` / `unavailable`: speech-to-text failed, no try used) · `POST /api/verify/{session}/complete` → token if face (liveness) and voice passed · `POST /api/robot/ask` (token, text) → the stay agent's answer.
 `POST /api/card/scan` → next: enroll / no_face / verify, session, consent, registered.
 `POST /api/enroll/{session}` (face), `POST /api/enroll/{session}/questions`, `POST /api/enroll/{session}/answer`.
 
@@ -376,7 +378,7 @@ The checker is skipped for the secret word (70B called "Sonnenblume" unclear; an
 Liveness: turned-head frames must also be the guest (a photo for the straight steps plus another person's head for
 the turns passed before); two faces never count; a face gap restarts the challenge. Voice for questions: a fresh
 sentence to read + transcript check (a replayed lobby recording passed before; digits were first tried, but hard
-to say, so the guest now reads a sentence from the screen). Token: dropped when the guest steps away,
+to say, so the guest read a sentence from the screen; later on 5 Dec back to digits, shown spaced and checked in order, since real voices failed the sentence). Token: dropped when the guest steps away,
 fixed lifetime, one per check, conversation kept on the server. Sessions expire; a registered guest gets no new
 enrol session (the secret word could be overwritten with a photo of the QR). Late answers after the guest left are
 dropped. "Ok, when is breakfast?" is a question, not a check-in. Card scenes time out. Known gap: a guest who saved
