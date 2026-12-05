@@ -15,9 +15,9 @@ A privacy-first identity check for a hotel robot. It confirms the guest before t
 - **No photos, no recordings.** Only a 128-d face template and a 256-d voice template are stored, with the guest's consent.
 - **Accessible.** Three guest types: standard, deaf / no speech (screen and keyboard), blind (voice only). English and German.
 
-| Head-turn liveness | Apertus agents and guard | Reception: guest + QR card |
-| --- | --- | --- |
-| ![Head turn](docs/images/robot-head-turn.png) | ![Agents panel](docs/images/robot-agents.png) | ![Reception](docs/images/reception.png) |
+| Head-turn liveness | Apertus agents and guard |
+| --- | --- |
+| ![Head turn](docs/images/robot-head-turn.png) | ![Agents panel](docs/images/robot-agents.png) |
 
 ## How it works
 
@@ -56,7 +56,7 @@ cd src/client && npm install && npm run dev                            # termina
 
 Then open <http://localhost:5180>:
 
-1. `/guests`: add a guest with face and voice consent, then show the QR card on a phone.
+1. `/guests` (a dev page that stands in for reception): add a guest with face and voice consent. Its QR code stands in for the room card, so show it on a phone.
 2. `/`: tap to start, say or type "check in", show the card, turn your head, read the sentence.
 3. `/`: say "I lost my key" and go through the room number, face and voice checks.
 
