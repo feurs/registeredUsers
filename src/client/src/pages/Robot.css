@@ -67,12 +67,12 @@
   overflow: hidden;
 }
 
-/* Edge-light background (Aurora.tsx): the page is transparent, the face screen black. */
-.robotpage--aurora {
+/* Night-sky background (Space.tsx): the page is transparent, the face screen black. */
+.robotpage--space {
   background: transparent;
 }
 
-.robotpage--aurora .face .rim {
+.robotpage--space .face .rim {
   fill: #000;
 }
 
@@ -417,6 +417,57 @@
 
 .robotpage__staff {
   color: inherit;
+}
+
+/* Dev panel (?staff): say a phrase as the guest, through the microphone's speech path. */
+.devsay {
+  position: absolute;
+  left: clamp(16px, 3vw, 40px);
+  bottom: 16px;
+  z-index: 5;
+  display: grid;
+  gap: 8px;
+  width: min(420px, calc(100vw - 32px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgb(0 0 0 / 0.72);
+  color: var(--mist);
+  font-size: 0.85rem;
+}
+
+.devsay__title {
+  font-weight: 600;
+}
+
+.devsay__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+
+.devsay__input {
+  flex: 1 1 160px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.devsay button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.devsay__note {
+  overflow-wrap: anywhere;
 }
 
 .lang {
