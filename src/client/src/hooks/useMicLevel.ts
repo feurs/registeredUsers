@@ -2,12 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { audioContext } from '../lib/audio'
 import { toWavBase64 } from '../lib/wav'
 import { micMutedBySound } from '../lib/sounds'
+import type { LipCheck } from './useLipMotion'
 
 /** Loud this long = the guest started talking (the 0.4 s before it are kept too). */
 const SPEECH_ON_MS = 150
 const PREROLL_S = 0.4
-/** Shorter than this much voice = a cough or a knock, not speech: dropped. */
-const MIN_VOICED_MS = 300
+/** Shorter than this much voice = a cough or a knock, not speech: dropped (callers can set it per step). */
+const MIN_VOICED_MS = 500
+/** A voice talking to the robot rises well above the speech threshold at least once; room noise that
+ *  only just crosses it (chatter, a fan) does not. Peak must reach this many times the threshold. */
+const PEAK_OVER_LIMIT = 1.6
+/** Lip check (useLipMotion): recording starts only if the lips moved this recently (the 0.4 s before
+ *  the sound are kept anyway), and a clip is kept only if the lips moved for this share of it. */
+const LIP_START_MS = 600
+const LIP_MIN_SHARE = 0.3
 /** No pause for this long = not a guest talking but noise (music, a crowd): dropped. */
 const MAX_UTTERANCE_MS = 12000
 /** After the robot stops talking, ignore the microphone a little longer (echo of the room). */
@@ -18,11 +26,12 @@ const RESTART_GAP_MS = 5000
 /** UI updates per second; the analyser itself runs every animation frame. */
 const UI_FPS = 15
 
-const SENSITIVITY_KEY = 'robot.mic.sensitivity.v2'
+// v3: the default dropped from 4 to 3 (it reacted to every noise); a new key so the new default applies.
+const SENSITIVITY_KEY = 'robot.mic.sensitivity.v3'
 const PAUSE_KEY = 'robot.mic.pause'
 const DEVICE_KEY = 'robot.mic.device'
 /** Less sensitive by default: a hackathon hall (or hotel lobby) is noisy. */
-export const DEFAULT_SENSITIVITY = 4
+export const DEFAULT_SENSITIVITY = 3
 /** Silence after the guest's last word before the robot takes it as the end of the answer. */
 export const DEFAULT_PAUSE_MS = 1300
 
@@ -69,13 +78,19 @@ function save(key: string, value: string) {
 type Options = {
   /** True while the robot talks or thinks: no listening, no learning its voice as noise. */
   ignore?: boolean
+  /** Least loud voice (ms) in an utterance before it is handed over; shorter = noise, dropped. */
+  minVoicedMs?: number
+  /** Bind the sound to the face on camera: only speech while these lips move counts. Null = off. */
+  lips?: LipCheck | null
   onUtterance?: (wavBase64: string, ms: number) => void
 }
 
-export function useMicLevel({ ignore = false, onUtterance }: Options = {}) {
+export function useMicLevel({ ignore = false, minVoicedMs = MIN_VOICED_MS, lips = null, onUtterance }: Options = {}) {
   const [level, setLevel] = useState(0) // 0..1 dB meter
   const [threshold, setThreshold] = useState(0) // 0..1 dB meter: speech starts above this
   const [speaking, setSpeaking] = useState(false)
+  /** Why the last sound was not handed over (for the staff panel), or '' if it was. */
+  const [dropped, setDropped] = useState('')
   const [active, setActive] = useState(false)
   const [needsTap, setNeedsTap] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -97,6 +112,10 @@ export function useMicLevel({ ignore = false, onUtterance }: Options = {}) {
   const openTicket = useRef(0)
   const utterance = useRef(onUtterance)
   utterance.current = onUtterance
+  const minVoiced = useRef(minVoicedMs)
+  minVoiced.current = minVoicedMs
+  const lipCheck = useRef(lips)
+  lipCheck.current = lips
   const lastRestart = useRef(0)
   const restartRef = useRef<() => void>(() => {})
 
@@ -186,16 +205,21 @@ export function useMicLevel({ ignore = false, onUtterance }: Options = {}) {
         const buf = new Float32Array(analyser.fftSize)
         let floor = 0.005 // slowly follows the quiet level of the room
         let smooth = 0
+        let limitNow = 0 // the current speech threshold
         let loudSince: number | null = null
         let lastLoud = 0
         let capStart = 0
         let voicedMs = 0
+        let peak = 0 // loudest moment of this utterance
+        let capLimit = 0 // the speech threshold when it started
         let prev = performance.now()
         const begin = (now: number) => {
           capturing = true
           recorded = [...preroll]
           capStart = lastLoud = now
           voicedMs = SPEECH_ON_MS
+          peak = smooth
+          capLimit = limitNow
           setSpeaking(true)
         }
         const end = (keep: boolean) => {
@@ -203,7 +227,16 @@ export function useMicLevel({ ignore = false, onUtterance }: Options = {}) {
           setSpeaking(false)
           const chunks = recorded
           recorded = []
-          if (!keep || voicedMs < MIN_VOICED_MS) return
+          if (!keep) return
+          if (voicedMs < minVoiced.current) return setDropped(`too short (${Math.round(voicedMs)} ms of voice)`)
+          if (peak < capLimit * PEAK_OVER_LIMIT) return setDropped('too quiet (no clear voice)')
+          const lc = lipCheck.current
+          if (lc) {
+            // The sound must come from the face on camera: lips moving for enough of the clip.
+            const share = lc.share(capStart - PREROLL_S * 1000, lastLoud) ?? 0
+            if (share < LIP_MIN_SHARE) return setDropped(`lips still (${Math.round(share * 100)}% of the time)`)
+          }
+          setDropped('')
           const total = new Float32Array(chunks.reduce((n, c) => n + c.length, 0))
           let at = 0
           for (const c of chunks) {
@@ -238,6 +271,7 @@ export function useMicLevel({ ignore = false, onUtterance }: Options = {}) {
             floor = smooth < floor ? floor * 0.95 + smooth * 0.05 : floor * 0.999 + smooth * 0.001
           }
           const limit = Math.max(minRms, floor * overFloor)
+          limitNow = limit
           const loud = !deaf && smooth > limit
           const dt = now - prev
           prev = now
@@ -248,13 +282,16 @@ export function useMicLevel({ ignore = false, onUtterance }: Options = {}) {
           } else if (!capturing) {
             if (loud) {
               loudSince ??= now
-              if (now - loudSince > SPEECH_ON_MS) begin(now)
+              // With the lip check, sound alone does not start a recording: the lips must move too.
+              const lipsOk = !lipCheck.current || lipCheck.current.recent(LIP_START_MS)
+              if (now - loudSince > SPEECH_ON_MS && lipsOk) begin(now)
             } else loudSince = null
           } else {
             if (loud) {
               lastLoud = now
               voicedMs += dt
             }
+            peak = Math.max(peak, smooth)
             // The guest paused long enough: the answer is complete.
             if (now - lastLoud > pause.current) end(true)
             else if (now - capStart > MAX_UTTERANCE_MS) end(false)
@@ -327,6 +364,7 @@ export function useMicLevel({ ignore = false, onUtterance }: Options = {}) {
     level,
     threshold,
     speaking,
+    dropped,
     needsTap,
     error,
     device,

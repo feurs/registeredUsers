@@ -11,6 +11,7 @@
 *.pt
 *.onnx
 *.onnx.json
+*.task
 
 # Python
 __pycache__/

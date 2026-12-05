@@ -10,6 +10,7 @@ import Space from '../components/robot/Space'
 import AgentTrace, { type TraceEntry } from '../components/robot/AgentTrace'
 import SettingsPanel from '../components/robot/SettingsPanel'
 import { useCamera } from '../hooks/useCamera'
+import { useLipMotion } from '../hooks/useLipMotion'
 import { useMicLevel } from '../hooks/useMicLevel'
 import { usePresence } from '../hooks/usePresence'
 import { useSpeaker } from '../hooks/useSpeaker'
@@ -34,6 +35,12 @@ import './Robot.css'
 const AWAY_MS = { default: 6_000, card: 20_000, typing: 30_000 }
 /** The robot listens only while a face is in view (or was, this recently: people look down). */
 const FACE_GRACE_MS = 2500
+/** Least loud voice in a clip before it is sent: answers can be one short word ("zwei"); commands are
+ *  usually longer, but "ja" to "Shall I call the staff?" is a command too. The server's speech detector
+ *  (vad.py) then drops what is not a voice. */
+const VOICED_MS = { answer: 250, command: 350 }
+/** Steps where the guest answers the robot (one word is a full answer). */
+const ANSWER_STEPS = ['questions', 'lostid', 'lostq', 'voice', 'qvoice']
 /** After this many failed voice samples the voice step is skipped. */
 const VOICE_TRIES = 3
 const CARD_GAP_MS = 300
@@ -130,11 +137,6 @@ export default function Robot() {
     if (presence.last?.faces) lastFaceAt.current = Date.now()
     if (presence.last?.near) lastNearAt.current = Date.now()
   }, [presence.last])
-  const someoneHere = Date.now() - lastFaceAt.current < FACE_GRACE_MS
-  const mic = useMicLevel({
-    ignore: !screen.active || !awake || !someoneHere || speaker.busy || busy,
-    onUtterance: (wav) => onHeard.current(wav),
-  })
 
   const [lang, setLangState] = useState<Lang>('en')
   const langRef = useRef<Lang>('en')
@@ -164,6 +166,28 @@ export default function Robot() {
   const [scene, setScene] = useState<Scene>({ kind: 'menu' })
   // From the room card: A standard, B cannot hear or speak (text + keyboard), C cannot see (voice only).
   const [profile, setProfile] = useState<Profile | null>(null)
+  // Who is talking to the robot: the microphone listens only while someone is close (a face at least
+  // PRESENCE_MIN_FACE wide, as for waking up), not for any face in the background. A guest who cannot
+  // see the screen (type C) may not face the camera well: any face is enough there.
+  const someoneClose = Date.now() - (profile === 'C' ? lastFaceAt.current : lastNearAt.current) < FACE_GRACE_MS
+  // Lip check (useLipMotion): only sound from the face on camera counts, while it faces the robot and its
+  // lips move. Off for type C (may not face the camera); staff can switch it off in ⚙ (masks, bad light).
+  // If the model cannot load, the robot falls back to the sound checks alone.
+  const [lipOn, setLipOn] = useState(() => {
+    try {
+      return localStorage.getItem('robot.lipcheck') !== 'off'
+    } catch {
+      return true
+    }
+  })
+  const lipActive = lipOn && profile !== 'C'
+  const lips = useLipMotion(camera.videoRef, lipActive && awake && screen.active)
+  const mic = useMicLevel({
+    ignore: !screen.active || !awake || !someoneClose || speaker.busy || busy,
+    minVoicedMs: ANSWER_STEPS.includes(scene.kind) ? VOICED_MS.answer : VOICED_MS.command,
+    lips: lipActive && lips.ready ? lips.check : null,
+    onUtterance: (wav) => onHeard.current(wav),
+  })
   const [chat, setChat] = useState<ChatTurn[]>([]) // context for the concierge agent, never shown
   // The guest's choice to type: kept for the whole visit (hidden during camera and voice steps, back
   // afterwards, with the robot's words as text), reset only when the robot goes to sleep.
@@ -217,7 +241,7 @@ export default function Robot() {
   const pending = useRef<{ text: string; audio?: string } | null>(null) // the question asked before verifying
   const voiceOk = useRef(false)
   // What the verification is for: a question about the stay, a spare key, or reactivating the card.
-  const purpose = useRef<'question' | 'key' | 'reactivate'>('question')
+  const purpose = useRef<'question' | 'key'>('question')
   const lastStep = useRef(-1)
   const lastCue = useRef(0)
 
@@ -563,22 +587,13 @@ export default function Robot() {
       if (r.verified && r.token) {
         token.current = r.token
         if (purpose.current === 'key') {
-          // Mock key dispenser: the backend records a single-use spare key for this guest's room.
+          // Card problem (lost, not working): the card is reactivated (a new card in a real hotel).
+          // Mock: the backend records it for this guest's room (/api/keys/spare).
           const key = await api.spareKey(r.token)
           if (my !== epoch.current) return
-          addTrace('Spare key', [
-            { agent: 'code: key issued', result: `room ${key.room}, single use`, ms: 0, fallback: false },
-          ])
+          addTrace('Room card', [{ agent: 'code: card reactivated', result: `room ${key.room} (mock)`, ms: 0, fallback: false }])
           cheer(true)
-          say(profile === 'C' ? T().keyIssuedC(key.room) : T().keyIssued(key.room))
-          setScene({ kind: 'chat' })
-          return
-        }
-        if (purpose.current === 'reactivate') {
-          // Mock lock system: the real robot reactivates the card here (script 2, branch B).
-          addTrace('Room card', [{ agent: 'code: card reactivated', result: 'mock', ms: 0, fallback: false }])
-          cheer(true)
-          say(profile === 'C' ? T().reactivatedC : T().reactivated)
+          say(T().cardReactivated(key.room))
           setScene({ kind: 'chat' })
           return
         }
@@ -808,11 +823,17 @@ export default function Robot() {
                 sayError(T().maxAttempts)
                 return
               }
+              if (!forQuestion && (r.next === 'verify' || r.next === 'registered')) {
+                // A check-in with a card that is already checked in: nothing to do, no checks needed
+                // (nothing is granted). A card that does not work is the lost-key flow ("just tell me").
+                pending.current = null
+                setScene({ kind: 'menu' })
+                say(T().alreadyActive, { queue: true })
+                return
+              }
               if (r.next === 'verify') {
                 // Face already saved: face with liveness, then the voice reading a fresh sentence.
-                // For a question it unlocks the answer; for the card service it reactivates the card
-                // (script 2, branch B).
-                if (!forQuestion) purpose.current = 'reactivate'
+                // It unlocks the answer to a question about the stay.
                 voiceOk.current = !r.voice_needed
                 lastStep.current = -1
                 setScene({ kind: 'qface', session: r.session, voiceNeeded: r.voice_needed, status: null })
@@ -1113,7 +1134,7 @@ export default function Robot() {
 
   const listening =
     awake &&
-    someoneHere &&
+    someoneClose &&
     !busy &&
     !speaker.busy &&
     !['card', 'face', 'qcard', 'qface', 'wcard'].includes(scene.kind)
@@ -1446,7 +1467,32 @@ export default function Robot() {
             threshold={mic.threshold}
             hearing={mic.speaking}
             robotBusy={speaker.busy || busy}
-            nobody={!awake || !someoneHere}
+            nobody={!awake || !someoneClose}
+            lipOn={lipOn}
+            onLip={() =>
+              setLipOn((on) => {
+                try {
+                  localStorage.setItem('robot.lipcheck', on ? 'off' : 'on')
+                } catch {
+                  // private mode: not remembered
+                }
+                return !on
+              })
+            }
+            lipStatus={
+              !lipOn
+                ? t.lipOff
+                : profile === 'C'
+                  ? t.lipTypeC
+                  : lips.error
+                    ? lips.error
+                    : !lips.ready
+                      ? t.lipLoading
+                      : !lips.state.face
+                        ? t.lipNoFace
+                        : `${lips.state.facing ? t.lipFacing : t.lipNotFacing} · ${lips.state.moving ? t.lipMoving : t.lipStill}`
+            }
+            dropped={mic.dropped}
             lastHeard={lastHeard}
             voiceOn={speaker.enabled}
             onVoice={speaker.toggle}
