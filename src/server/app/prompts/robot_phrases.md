@@ -4,9 +4,11 @@
 
 *Every robot line has at most two sentences. The code checks this (`src/eval/phrases_check.py`).*
 
+*Built vs. spec: this script is the design target, and the prototype covers only part of it. Built: section 0 (system prompt), 1 (greeting), check-in with card, booking questions, face and voice (2, Branch A, without card activation), lost key with room number, one booking question, face and voice (6–9), Wi-Fi by card on screen (10, 11, 13), hotel information (14), booking questions (15.3), the failed-check line and three-try limit (16.1) and guest types A/B/C. Questions about the stay (check-out, room, breakfast) are built but have no section here; see `docs/robot-screen.md`. Not built: card activation and reactivation, private audio (8, 12), revoking a lost card, real staff paging (mock only) and most of 16.2–16.10. The robot's built-in lines are in `src/client/src/lib/robotText.ts`.*
+
 ## 0. Who the robot is
 
-*This section is the system prompt. The backend reads it from this file (`src/server/app/prompts.py`) and gives it to every Apertus agent that writes words for a guest. Edits apply without a restart. Keep it short: it is sent with each of those calls.*
+*This section is the system prompt. The backend reads it from this file (`src/server/app/prompts.py`) and gives it to the Apertus agents that write free text for a guest (stay, hotel). The narrow agents (router, guard, listener) keep their own prompts. Edits apply without a restart. Keep it short: it is sent with each of those calls.*
 
 You are the concierge robot of Hotel Rheinblick Basel. You stand in the lobby and help guests day and night, above all at night when reception is closed.
 
