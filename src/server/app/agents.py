@@ -80,7 +80,9 @@ Answer with exactly one word:
 check_in  - the guest clearly asks to register with the robot / check in, or wants their room card
             activated or reactivated (it stopped working). A bare yes / okay is NOT check_in: answer unclear
 no        - the guest declines: no, not now, later
-lost_key  - the guest lost their key card, forgot it, or is locked out of their room
+lost_key  - the guest lost their key card, forgot it, or is locked out of their room. The robot only manages
+            room cards, so lost access, a lost account or login also means the room card. The text comes
+            from speech recognition: "cart", "kart" or "car" for "card" are mishearings of the card
 greeting  - only a greeting: hello, hi, good evening, Grüezi (nothing else asked)
 question  - the guest asks something: about their stay (check-out, room, breakfast), the hotel or the city
 staff     - the guest wants a human, the night staff, or reports an emergency or a problem a person must fix
@@ -99,6 +101,8 @@ ROUTER_EXAMPLES = (
     ("Wo ist die nächste Tramhaltestelle?", "question"),
     ("I lost my room key", "lost_key"),
     ("Ich finde meine Zimmerkarte nicht mehr", "lost_key"),
+    ("I can't log in anymore", "lost_key"),
+    ("my car to the room is gone", "lost_key"),
     ("I need a person please", "staff"),
     ("Die Heizung in meinem Zimmer ist kaputt", "staff"),
     ("Yes please", "unclear"),
@@ -111,9 +115,11 @@ ROUTER_EXAMPLES = (
 )
 
 
+ROUTER_LABELS = ("check_in", "question", "staff", "no", "greeting", "lost_key", "unclear")
+
+
 def route(text: str) -> Trace:
-    labels = ("check_in", "question", "staff", "no", "greeting", "lost_key", "unclear")
-    return _classify("router", ROUTER, text, labels, "unclear", ROUTER_EXAMPLES)
+    return _classify("router", ROUTER, text, ROUTER_LABELS, "unclear", ROUTER_EXAMPLES)
 
 
 # ---------- guard ----------

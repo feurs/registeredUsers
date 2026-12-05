@@ -89,7 +89,7 @@ export type CardScan =
   | { found: false }
   | { found: true; valid: false; reason: string }
   | (ValidCard & { next: 'enroll'; session: string })
-  | (ValidCard & { next: 'verify'; session: string; status: VerifyStatus; voice_needed: boolean })
+  | (ValidCard & { next: 'verify'; session: string; status: VerifyStatus; voice_needed: boolean; question_needed: boolean })
   /** Checked in already, without a face template: nothing to enrol, nothing to verify a face with. */
   | (ValidCard & { next: 'registered' })
   /** Valid card, but the guest did not agree to face registration at reception. */
@@ -145,13 +145,20 @@ export type VoiceCheck = {
   match: boolean
   similarity?: number
   tries_left?: number
-  reason?: string // too_short | wrong_sentence | voice | repeat | unavailable (the last two use no try)
+  reason?: string // too_short | wrong_sentence | voice | repeat | incomplete | unavailable (the last three use no try)
   trace?: AgentTrace[]
 }
 
+/** Check-in voice sample, checked locally (speech detector + voice embedding). `repeat` (noise) uses up no try. */
 export type VoiceResult =
   | { saved: true; seconds: number; samples: number; trace: AgentTrace[] }
-  | { saved: false; reason: 'too_short' | 'bad_audio'; detail: string }
+  | {
+      saved: false
+      reason: 'unavailable' | 'repeat' | 'wrong_sentence' | 'too_short' | 'bad_audio' | 'no_tries'
+      tries_left: number
+      detail?: string
+      trace?: AgentTrace[]
+    }
 
 export type Question = { id: string; text: string }
 
@@ -173,10 +180,8 @@ export type BookingStay = {
   guests?: number
 }
 
-type LostFound =
-  | { found: false; reason: 'not_found' | 'not_heard' | 'unavailable' | 'too_many' | 'expired' }
-  | { found: true; next: 'reception' | 'locked' }
-  | { found: true; next: 'verify'; room: string; profile: Profile; session: string; voice_needed: boolean }
+/** Lost card: who the face picked (only once the face check is accepted), and what comes next. */
+export type LostGuest = { profile: Profile; voice_needed: boolean; question_needed: boolean }
 export type Lang = 'en' | 'de'
 
 export type VerifyFrame = {
@@ -232,10 +237,12 @@ export const api = {
     request<{ user_id: string }>(`/api/reception/guests/${encodeURIComponent(userId)}`, undefined, 'DELETE'),
   scanCard: (image: string) => request<CardScan>('/api/card/scan', { image }),
   wifiCard: (image: string) => request<WifiScan>('/api/wifi', { image }),
-  enroll: (session: string, image: string) =>
-    request<{ room: string; enrolled_at: string }>(`/api/enroll/${session}`, { image }),
+  /** Check-in face with liveness (same head-turn challenge as verifyFrame); held by the server until
+   *  enrollComplete. A rejected challenge starts again on the next frame while attempts_left > 0. */
+  enrollFrame: (session: string, image: string) =>
+    request<{ frame: VerifyFrame | null; status: VerifyStatus; attempts_left: number }>(`/api/enroll/${session}/frame`, { image }),
   verifyFrame: (session: string, image: string) =>
-    request<{ frame: VerifyFrame | null; status: VerifyStatus }>(`/api/verify/${session}/frame`, { image }),
+    request<{ frame: VerifyFrame | null; status: VerifyStatus; guest?: LostGuest }>(`/api/verify/${session}/frame`, { image }),
   presence: (image: string) => request<Presence>('/api/presence', { image }),
   /** Speech to text (Apertus audio input). Empty text = no clear speech. */
   /** Empty text: nothing clear heard; with unavailable, Apertus could not be reached. */
@@ -245,17 +252,23 @@ export const api = {
   command: (input: { audio?: string; text?: string; history?: ChatTurn[]; lang: Lang; context?: 'menu' | 'chat' }) =>
     request<RobotReply>('/api/robot/command', input),
   /** Questions about the stay: verify (face frames via verifyFrame, voice here), then ask with the token. */
-  /** Lost key, step 1: the room number (said or typed). Always answered with one booking question. */
+  /** Lost card, step 1: the room number (said or typed). Always starts a face check (verifyFrame),
+   *  compared with that room's guests only, so the reply never tells whether the room is occupied. */
   lostIdentify: (input: { audio?: string; text?: string; lang: Lang }) =>
     request<
       { text?: string; trace?: AgentTrace[] } & (
-        | { found: false; reason: 'not_heard' | 'unavailable' | 'no_room' | 'too_many' }
-        | { found: false; next: 'question'; lost: string; question: Question; reason?: undefined }
+        | { next: null; reason: 'not_heard' | 'unavailable' | 'no_room' | 'too_many' }
+        | { next: 'verify'; session: string; reason?: undefined }
       )
     >('/api/lost/identify', input),
-  /** Lost key, step 2: the answer must fit the booking of one guest of that room (1:1 from here). */
-  lostAnswer: (input: { audio?: string; text?: string; lang: Lang; lost: string }) =>
-    request<{ text?: string; trace?: AgentTrace[] } & LostFound>('/api/lost/answer', input),
+  /** Lost card after the face, for a guest without a voice template (type B always): one booking question. */
+  verifyQuestion: (session: string, lang: Lang) =>
+    request<{ question: Question | null }>(`/api/verify/${session}/question`, { lang }),
+  verifyAnswer: (session: string, input: { audio?: string; text?: string; lang: Lang }) =>
+    request<{ ok: boolean; reason: 'wrong' | 'not_heard' | 'unavailable' | null; trace?: AgentTrace[] }>(
+      `/api/verify/${session}/answer`,
+      input,
+    ),
   /** Mock key dispenser: a single-use spare key for the verified guest's room. */
   spareKey: (token: string) =>
     request<{ issued: boolean; room: string; single_use: boolean; spare_keys: number }>('/api/keys/spare', { token }),
@@ -269,7 +282,15 @@ export const api = {
     ),
   /** The conversation is kept on the server with the token; only the new question is sent. */
   ask: (token: string, text: string, lang: Lang) => request<AskReply>('/api/robot/ask', { token, text, lang }),
+  /** Check-in sentence for the voice template: at most 6 words (type A), 5 (type C). */
+  enrollPhrase: (session: string, lang: Lang) => request<{ text: string }>(`/api/enroll/${session}/phrase`, { lang }),
+  /** Voice sample: held by the server until enrollComplete. */
   enrollVoice: (session: string, audio: string) => request<VoiceResult>(`/api/enroll/${session}/voice`, { audio }),
+  /** Code checks the profile's steps (face + voice or booking question) and only then saves face and voice. */
+  enrollComplete: (session: string) =>
+    request<
+      { done: true; room: string; face: boolean; voice: boolean } | { done: false; face: boolean; second: boolean }
+    >(`/api/enroll/${session}/complete`, {}),
   enrollQuestions: (session: string, lang: Lang) =>
     request<{ questions: Question[]; trace: AgentTrace[] }>(`/api/enroll/${session}/questions`, { lang }),
   enrollAnswer: (session: string, question: string, answer: string, lang: Lang) =>

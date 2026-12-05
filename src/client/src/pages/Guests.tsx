@@ -20,8 +20,8 @@ const PROFILES: { id: Profile; title: string; short: string; hint: string; icon:
 const profileOf = (id: Profile) => PROFILES.find((p) => p.id === id)!
 
 /**
- * Test guests: add a guest to the database and get their room card (QR) right away.
- * For testing the robot; the real check-in happens at reception (`/reception`).
+ * Guests: add a guest (type A/B/C, consent, booking) and get their room card (QR) right away.
+ * Stands in for the hotel's reception desk; checking a guest out voids the card.
  */
 export default function Guests() {
   const [guests, setGuests] = useState<Guest[]>([])

@@ -74,6 +74,8 @@ The submission must:
 ## Getting started
 
 1. Click **Use this template** to create your own repository.
+2. Download the local models (face, voices, speech detector, lip check) into `models/`: `bash src/scripts/download_models.sh`.
+   The backend warns at startup about any that are missing.
 
 ## License
 

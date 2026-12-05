@@ -111,14 +111,14 @@ class VoiceEngine:
     def info(self) -> dict:
         return {"model": self.model_name, "available": self.available}
 
-    def embed(self, raw_wav: bytes) -> VoicePrint:
+    def embed(self, raw_wav: bytes, min_seconds: float = MIN_VOICED_S) -> VoicePrint:
         if not self._session:
             raise VoiceError(f"Voice model {self.model_name} not found in models/. See docs/robot-screen.md.")
         started = time.perf_counter()
         speech = voiced(read_wav(raw_wav))
         seconds = len(speech) / RATE
-        if seconds < MIN_VOICED_S:
-            raise VoiceError(f"Only {seconds:.1f} s of voice; at least {MIN_VOICED_S} s needed.")
+        if seconds < min_seconds:
+            raise VoiceError(f"Only {seconds:.1f} s of voice; at least {min_seconds} s needed.")
         feats = fbank(speech)[None]
         with self._lock:
             emb = self._session.run(["embs"], {"feats": feats})[0][0].astype(np.float32)

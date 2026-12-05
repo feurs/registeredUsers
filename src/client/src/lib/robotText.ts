@@ -40,22 +40,28 @@ const en = {
   faceFar: 'A bit closer, please.',
   faceCenter: 'A bit to the middle, please.',
   faceMany: 'Only one person, please.',
+  // type C (cannot see the screen or the camera)
+  faceIntroC: 'Please turn towards my voice and hold still for a moment.',
+  faceNoneC: "I can't see your face yet. Please turn towards my voice.",
+  faceStepLeftC: 'Please take a small step to your left.',
+  faceStepRightC: 'Please take a small step to your right.',
   faceSaved: 'Got your face.',
   // script 16.4
   faceRetry: "I couldn't capture your face clearly. Please position yourself in front of the camera and try again.",
   noFace: 'No face scan, as you wished.',
-  voiceIntro: (phrase: string) => `Now I would like to learn your voice. Please say after me: ${phrase}`,
-  // Long enough for a voice template (>= 1.5 s of speech): the one place where length matters.
-  voicePhrases: [
-    'The river Rhine flows quietly through the old town of Basel.',
-    'My room key is safe with me tonight, thank you.',
-    'I would like a quiet evening by the river, please.',
-  ],
+  voiceIntro: 'Now I would like to learn your voice. Please say after me:',
+  // type A: the sentence is on the screen; the robot does not say it
+  voiceRead: 'Now I would like to learn your voice. Please read the text on the screen aloud.',
   voiceSaved: 'Got your voice.',
   voiceRetry: 'Please say it once more.',
+  voiceWhole: 'Please say the whole sentence once more.',
   voiceSkip: "Let's skip the voice.",
-  // Check-in: questions about the booking before the face (script 15.3)
-  bookingIntro: 'First, a few short questions about your booking.',
+  // type C: a retry says the sentence again (they cannot read it)
+  voiceAgainC: 'Once more, please. Say after me:',
+  // type C: the voice could not be recorded (no booking question instead)
+  voiceFail: "Sorry, I couldn't record your voice. Please see our reception team.",
+  // Check-in: one question about the booking after the face (type B, or when the voice failed)
+  bookingIntro: 'One short question about your booking.',
   bookingNoMatch: "Sorry, that doesn't match your booking. Please see our reception team.",
   thanks: ['Thanks!', 'Perfect.'],
   retry: {
@@ -81,7 +87,7 @@ const en = {
   turnRight: 'Now slowly to the right.',
   lookBack: 'And back to me.',
   readAloud: 'For voice verification, please read the text on the screen aloud.',
-  repeatAfter: (text: string) => `For voice verification, please repeat after me: ${text}`,
+  repeatAfter: 'For voice verification, please repeat after me:',
   readLabel: 'Please read aloud',
   verified: "Thanks, it's you.",
   cardTimeout: "No card? I'm here when you need me.",
@@ -97,7 +103,6 @@ const en = {
   lostRoomAgain: 'Sorry, which room number?',
   lostThanks: 'Thank you.',
   // script 16.2
-  lostRetry: "Sorry, I couldn't find a matching booking. What is your room number?",
   lostNotFound:
     "I'm sorry, I couldn't find a matching active guest record. Please request assistance from our reception staff.",
   cardReactivated: (room: string) => `Thanks, it's you. Your key card for room ${room} has been reactivated.`,
@@ -119,8 +124,6 @@ const en = {
   keyboard: 'Keyboard',
   showQr: 'Hold the QR code inside the frame',
   // under the round face camera
-  camHold: 'Look at me and hold still',
-  camSaving: 'Saving your face…',
   camLook: 'Look straight at me',
   camLeft: 'Turn your head to the left',
   camRight: 'Turn your head to the right',
@@ -158,7 +161,6 @@ const en = {
   on: 'On',
   off: 'Off',
   agents: 'Apertus agents',
-  staffLink: 'Reception desk',
 }
 
 export type Text = typeof en
@@ -188,19 +190,22 @@ const de: Text = {
   faceFar: 'Etwas näher, bitte.',
   faceCenter: 'Etwas mehr zur Mitte, bitte.',
   faceMany: 'Bitte nur eine Person.',
+  faceIntroC: 'Bitte drehen Sie sich zu meiner Stimme und halten Sie kurz still.',
+  faceNoneC: 'Ich sehe Ihr Gesicht noch nicht. Bitte drehen Sie sich zu meiner Stimme.',
+  faceStepLeftC: 'Bitte machen Sie einen kleinen Schritt nach links.',
+  faceStepRightC: 'Bitte machen Sie einen kleinen Schritt nach rechts.',
   faceSaved: 'Gesicht gespeichert.',
   faceRetry: 'Ich konnte Ihr Gesicht nicht gut erfassen. Bitte stellen Sie sich vor die Kamera und versuchen Sie es noch einmal.',
   noFace: 'Kein Gesichtsscan, wie gewünscht.',
-  voiceIntro: (phrase: string) => `Jetzt möchte ich Ihre Stimme kennenlernen. Bitte sprechen Sie mir nach: ${phrase}`,
-  voicePhrases: [
-    'Der Rhein fliesst ruhig durch die Altstadt von Basel.',
-    'Mein Zimmerschlüssel ist heute Nacht sicher bei mir.',
-    'Ich möchte einen ruhigen Abend am Fluss verbringen.',
-  ],
+  voiceIntro: 'Jetzt möchte ich Ihre Stimme kennenlernen. Bitte sprechen Sie mir nach:',
+  voiceRead: 'Jetzt möchte ich Ihre Stimme kennenlernen. Bitte lesen Sie den Text auf dem Bildschirm laut vor.',
   voiceSaved: 'Stimme gespeichert.',
   voiceRetry: 'Bitte noch einmal sagen.',
+  voiceWhole: 'Bitte sagen Sie den ganzen Satz noch einmal.',
   voiceSkip: 'Wir lassen die Stimme weg.',
-  bookingIntro: 'Zuerst ein paar kurze Fragen zu Ihrer Buchung.',
+  voiceAgainC: 'Noch einmal, bitte. Sprechen Sie mir nach:',
+  voiceFail: 'Leider konnte ich Ihre Stimme nicht aufnehmen. Bitte wenden Sie sich an unser Rezeptionsteam.',
+  bookingIntro: 'Eine kurze Frage zu Ihrer Buchung.',
   bookingNoMatch: 'Das passt leider nicht zu Ihrer Buchung. Bitte wenden Sie sich an unser Rezeptionsteam.',
   thanks: ['Danke!', 'Perfekt.'],
   retry: {
@@ -221,7 +226,7 @@ const de: Text = {
   turnRight: 'Jetzt langsam nach rechts.',
   lookBack: 'Und wieder zu mir.',
   readAloud: 'Für die Stimmprüfung lesen Sie bitte den Text auf dem Bildschirm laut vor.',
-  repeatAfter: (text: string) => `Für die Stimmprüfung sprechen Sie mir bitte nach: ${text}`,
+  repeatAfter: 'Für die Stimmprüfung sprechen Sie mir bitte nach:',
   readLabel: 'Bitte laut vorlesen',
   verified: 'Danke, Sie sind es.',
   cardTimeout: 'Keine Karte? Ich bin da, wenn Sie mich brauchen.',
@@ -233,7 +238,6 @@ const de: Text = {
   lostAskTyped: 'Gern, ich helfe nach einer kurzen Prüfung. Bitte tippen Sie Ihre Zimmernummer.',
   lostRoomAgain: 'Entschuldigung, welche Zimmernummer?',
   lostThanks: 'Danke.',
-  lostRetry: 'Ich habe leider keine passende Buchung gefunden. Wie ist Ihre Zimmernummer?',
   lostNotFound: 'Ich habe leider keinen passenden aktiven Gast gefunden. Bitte wenden Sie sich an unser Rezeptionsteam.',
   cardReactivated: (room: string) => `Danke, Sie sind es. Ihre Zimmerkarte für Zimmer ${room} wurde reaktiviert.`,
   info: (answer: string) => `Gern. ${answer}`,
@@ -249,8 +253,6 @@ const de: Text = {
   askAgain: 'Bitte zeigen Sie mir die Karte noch einmal.',
   keyboard: 'Tastatur',
   showQr: 'QR-Code in den Rahmen halten',
-  camHold: 'Schauen Sie mich an und halten Sie still',
-  camSaving: 'Gesicht wird gespeichert…',
   camLook: 'Schauen Sie mich direkt an',
   camLeft: 'Kopf nach links drehen',
   camRight: 'Kopf nach rechts drehen',
@@ -288,7 +290,6 @@ const de: Text = {
   on: 'An',
   off: 'Aus',
   agents: 'Apertus-Agenten',
-  staffLink: 'Rezeption',
 }
 
 export const TEXT: Record<Lang, Text> = { en, de }

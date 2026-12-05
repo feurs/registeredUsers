@@ -6,7 +6,10 @@ import { audioContext, unlockAudio } from '../lib/audio'
 const MAX_CHARS = 400
 const CACHE_SIZE = 40
 
-type Options = { /** Wait for the current line to finish instead of cutting it off. */ queue?: boolean }
+type Options = {
+  /** Wait for the current line to finish instead of cutting it off. */ queue?: boolean
+  /** Piper speed: 1 normal, below 1 slower (0.5-2, as the backend allows). */ speed?: number
+}
 
 /** Long text is cut at the last sentence end that fits. */
 function clip(text: string) {
@@ -63,15 +66,15 @@ export function useSpeaker() {
     setPending(0)
   }, [])
 
-  const load = useCallback(async (text: string, lang: Lang): Promise<AudioBuffer | null> => {
-    const key = `${lang}|${text}`
+  const load = useCallback(async (text: string, lang: Lang, speed = 1): Promise<AudioBuffer | null> => {
+    const key = `${lang}|${speed}|${text}`
     const hit = cache.current.get(key)
     if (hit) return hit
     try {
       const res = await fetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, lang }),
+        body: JSON.stringify({ text, lang, speed }),
       })
       if (!res.ok) return null
       const buffer = await audio().decodeAudioData(await res.arrayBuffer())
@@ -111,11 +114,11 @@ export function useSpeaker() {
 
   /** Say a line. By default it interrupts whatever the robot is saying. */
   const speak = useCallback(
-    (text: string, lang: Lang, { queue = false }: Options = {}) => {
+    (text: string, lang: Lang, { queue = false, speed = 1 }: Options = {}) => {
       if (!on.current || !text.trim()) return
       if (!queue) stop()
       const gen = generation.current
-      const buffer = load(clip(text), lang) // starts synthesis now
+      const buffer = load(clip(text), lang, speed) // starts synthesis now
       setPending((n) => n + 1)
       chain.current = chain.current.then(async () => {
         const b = await buffer

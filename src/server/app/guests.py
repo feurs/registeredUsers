@@ -142,21 +142,33 @@ class GuestStore:
 @dataclass
 class EnrollSession:
     """Issued after a valid scan of a card that is not registered yet. Covers the robot
-    check-in: first two questions about the booking (checked by code), then the face (once,
-    `used`) and the voice. Nothing biometric is saved before the answers fit the booking."""
+    check-in: the face first, then by profile the voice (A, C) or one booking question (B, and
+    A when the voice could not be recorded). Face and voice are only held here, in memory;
+    main.enroll_complete saves them once the profile's check has passed."""
 
     user_id: str
     room: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created: float = field(default_factory=time.monotonic)
-    used: bool = False  # face saved
-    voice_samples: int = 0  # at most 2 per check-in (the sentence and the spoken answer)
+    face: np.ndarray | None = None  # SFace feature, held until /complete
+    # Liveness for the face (main.enroll_frame): the head-turn challenge, its reference frame (the
+    # first straight-ahead one; the others must be the same person) and the matching straight frames.
+    live: "VerifySession | None" = None
+    live_ref: np.ndarray | None = None
+    live_feats: list[np.ndarray] = field(default_factory=list)
+    live_attempts: int = 0
+    voices: list[np.ndarray] = field(default_factory=list)  # speaker embeddings, held until /complete
+    # Key words of the check-in sentence (checkin.short_phrase) and its language.
+    voice_words: list[str] = field(default_factory=list)
+    voice_lang: str = "en"
+    voice_tries: int = 0  # samples checked (config.ENROLL_VOICE_TRIES)
+    voice_repeats: int = 0  # samples not counted as a try: speech-to-text failed or heard only noise
     questions: list[str] = field(default_factory=list)
     answered: set[str] = field(default_factory=set)
     correct: int = 0  # how many answers fit the booking (which ones is never told)
-    knowledge_ok: bool = False  # all answers fit: face and voice may be saved
+    question_ok: bool = False  # all answers fit the booking
     fail_counted: bool = False
-    ttl: int = 600  # typing two answers takes a while
+    ttl: int = 600  # typing an answer takes a while
 
 
 def pose_of(yaw: float | None, baseline: float | None = None) -> str:
@@ -189,7 +201,8 @@ def new_challenge() -> list[str]:
 
 @dataclass
 class VerifySession:
-    """Issued after a valid scan of an enrolled card. Liveness + identity:
+    """Issued after a valid scan of an enrolled card (and, inside EnrollSession, for the check-in
+    face, compared with its own first frame). Liveness + identity:
 
     - Liveness: the guest completes the steps in `steps` (look straight, turn left/right in a
       random order, look straight). A flat photo or screen cannot turn its head.
@@ -224,6 +237,14 @@ class VerifySession:
     # Key words of the fresh sentence shown on screen (checkin.read_phrase): a lobby recording does not fit.
     voice_words: list[str] = field(default_factory=list)
     voice_lang: str = "en"  # the sentence's language: a hint for speech-to-text
+    # Lost card (main.lost_identify): no card, so the face is first compared with the guests of the
+    # room; the first matching straight-ahead frame sets user_id, 1:1 from there. A guest without a
+    # voice template (type B always) answers one booking question instead of the voice check.
+    candidates: list[str] | None = None
+    question_needed: bool = False
+    question: str | None = None
+    question_ok: bool = False
+    question_answered: bool = False
     granted: bool = False  # /complete issues one token per session
     fail_counted: bool = False  # counted once towards the guest's failed checks (script 16.1)
     _none_run: int = field(default=0, repr=False)

@@ -42,7 +42,6 @@ const VOICED_MS = { answer: 250, command: 350 }
 /** Steps where the guest answers the robot (one word is a full answer). */
 const ANSWER_STEPS = ['questions', 'lostid', 'lostq', 'voice', 'qvoice']
 /** After this many failed voice samples the voice step is skipped. */
-const VOICE_TRIES = 3
 const CARD_GAP_MS = 300
 /** Face frames for the verification (liveness + match), about 6 a second. */
 const VERIFY_GAP_MS = 160
@@ -50,12 +49,16 @@ const VERIFY_GAP_MS = 160
 const LISTEN_CUE_GAP_MS = 2500
 /** Showing the card: back to the start after this long without a card. */
 const CARD_TIMEOUT_MS = 20_000
+// Type C repeats a sentence they heard once: the robot says it slower than its other lines (Piper speed).
+const PHRASE_SPEED = 0.75
+// While the guest says the sentence: a pause this long (not the usual 1.3 s) ends it. Guests pause
+// between words they recall or read; a cut-off half sentence failed the word check.
+const SENTENCE_PAUSE_MS = 2200
 /** A verified guest who steps away (no close face this long) loses the verification. */
 const TOKEN_AWAY_MS = 2000
-/** Face check-in: a face this big (share of frame width), this close to the middle, held for 4 checks (~1.2 s). */
+/** Face check-in hints before the head turns: a face this big (share of frame width), this close to the middle. */
 const FACE_MIN_SIZE = 0.13
 const FACE_MAX_OFFSET = 0.18
-const FACE_STEP = 0.25
 /** After the robot has finished talking: this long before the face is taken or checked (lower the phone, look up). */
 const FACE_READY_MS = 1200
 /** Spoken face hints: not more often than this, and a repeated hint only after a longer wait. */
@@ -80,7 +83,8 @@ const SHOW_HEARD = true
  * The robot talks (Piper TTS) and listens (Apertus speech-to-text); nothing is written on screen.
  *
  * The robot greets ("How can I help?") and waits. Two things a guest can do:
- *  - check in with the robot: room card -> face (with consent) -> voice -> two questions;
+ *  - check in with the robot: room card -> face (with consent) -> by profile, the voice (A, C)
+ *    or one booking question (B; A when the voice failed) -> the server saves both, or nothing;
  *  - ask about their stay (check-out, room, breakfast): answered only after code verified the
  *    guest: room card -> face with a head-turn liveness check -> voice (the question itself,
  *    or a phrase) -> token -> the stay agent answers from this guest's booking only.
@@ -92,19 +96,19 @@ type Scene =
   | { kind: 'chat' }
   | { kind: 'card' }
   | { kind: 'face'; room: string; session: string; consent: Consent }
-  | { kind: 'voice'; room: string; session: string; consent: Consent; face: boolean; phrase: string; tries: number }
-  /** Check-in starts here: questions about the booking, then the face (faceNext) and the voice. */
-  | { kind: 'questions'; room: string; session: string; consent: Consent; faceNext: boolean }
+  | { kind: 'voice'; room: string; session: string; consent: Consent; face: boolean; phrase: string }
+  /** Check-in after the face: one booking question (type B, or type A when the voice failed). */
+  | { kind: 'questions'; room: string; session: string; consent: Consent }
   | { kind: 'done' }
   | { kind: 'registered' }
   // asking about the stay: verify first
   | { kind: 'qcard' }
-  | { kind: 'qface'; session: string; voiceNeeded: boolean; status: VerifyStatus | null }
+  | { kind: 'qface'; session: string; voiceNeeded: boolean; questionNeeded: boolean; status: VerifyStatus | null }
   | { kind: 'qvoice'; session: string; phrase: string }
   // lost key: who is it (room + surname, no card), then the same face + voice check, then a spare key
   | { kind: 'lostid'; tries: number }
-  /** Lost key, step 2: one question about the booking of that room. */
-  | { kind: 'lostq'; lost: string; question: string; tries: number }
+  /** Lost card after the face: one booking question (type B, or no voice template). */
+  | { kind: 'lostq'; session: string; question: string } // the booking question after the face (lost card, or type B)
   // Wi-Fi: room card only (no face, no voice), then the network and password on the screen
   | { kind: 'wcard' }
   | { kind: 'wifi'; ssid: string; password: string }
@@ -183,9 +187,12 @@ export default function Robot() {
   const lipActive = lipOn && profile !== 'C'
   const lips = useLipMotion(camera.videoRef, lipActive && awake && screen.active)
   const mic = useMicLevel({
-    ignore: !screen.active || !awake || !someoneClose || speaker.busy || busy,
+    // Type B does not speak: once the card has told the robot, nothing is heard (hall noise must
+    // never become an answer, and a wrong answer ends the check-in).
+    ignore: !screen.active || !awake || !someoneClose || speaker.busy || busy || profile === 'B',
     minVoicedMs: ANSWER_STEPS.includes(scene.kind) ? VOICED_MS.answer : VOICED_MS.command,
     lips: lipActive && lips.ready ? lips.check : null,
+    minPauseMs: scene.kind === 'voice' || scene.kind === 'qvoice' ? SENTENCE_PAUSE_MS : 0,
     onUtterance: (wav) => onHeard.current(wav),
   })
   const [chat, setChat] = useState<ChatTurn[]>([]) // context for the concierge agent, never shown
@@ -224,7 +231,6 @@ export default function Robot() {
     () => params.get('bg') === 'space' || (params.get('bg') !== 'black' && localStorage.getItem('robot.bg') !== 'black'),
   )
   // face
-  const [faceProgress, setFaceProgress] = useState(0)
   // what the guest should fix before the face is saved ("A bit closer, please."), shown under the camera
   const [faceHint, setFaceHint] = useState('')
   // face check with head turns: share of the challenge's steps done (0..1), drawn as the camera's ring
@@ -248,7 +254,6 @@ export default function Robot() {
   const lastSeen = useRef(0)
   const traceId = useRef(0)
   const waitForLeave = useRef(false) // after check-in, greet again only once the person has stepped away
-  const capturing = useRef(false)
   const faceReadyAt = useRef(Infinity) // face check-in: no capture before this time
   const lookSaid = useRef('') // verification session for which "Please look at me" was said
   const lastHint = useRef({ text: '', at: 0 })
@@ -263,12 +268,20 @@ export default function Robot() {
   /** Say a line. `queue`: let the previous line finish first. `voice`: language of the text. */
   const [caption, setCaption] = useState({ id: 0, text: '' }) // the robot's last line, as text
   const say = useCallback(
-    (text: string, { queue = false, voice }: { queue?: boolean; voice?: Lang } = {}) => {
+    (text: string, { queue = false, voice, speed }: { queue?: boolean; voice?: Lang; speed?: number } = {}) => {
       // A queued line follows the previous one: add it to the text, so the first line stays readable.
       setCaption((c) => (queue && c.text ? { id: c.id, text: `${c.text} ${text}` } : { id: c.id + 1, text }))
-      speak(text, voice ?? langRef.current, { queue })
+      speak(text, voice ?? langRef.current, { queue, speed })
     },
     [speak],
+  )
+  /** Type C: a lead-in ("Please say after me:"), then the sentence to repeat, spoken slower. */
+  const sayPhrase = useCallback(
+    (lead: string, phrase: string, { queue = false }: { queue?: boolean } = {}) => {
+      say(lead, { queue })
+      say(phrase, { queue: true, speed: PHRASE_SPEED })
+    },
+    [say],
   )
   /** A line that reports a failure: the error sound, then the words. */
   const sayError = useCallback(
@@ -297,7 +310,6 @@ export default function Robot() {
     timers.current = []
     setBusy(false)
     setChat([])
-    setFaceProgress(0)
     setFaceHint('')
     setVerifyProgress(0)
     setFacePassed(false)
@@ -374,8 +386,8 @@ export default function Robot() {
     if (!awake || !screen.active) return // paused (staff mode only; otherwise the robot is asleep already)
     const limit = keyboard
       ? AWAY_MS.typing
-      : scene.kind === 'card' || scene.kind === 'qcard' || scene.kind === 'wcard'
-        ? AWAY_MS.card
+      : scene.kind === 'card' || scene.kind === 'qcard' || scene.kind === 'wcard' || (scene.kind === 'face' && profile === 'C')
+        ? AWAY_MS.card // a blind guest may need a while to find the camera
         : AWAY_MS.default
     const id = setInterval(() => {
       // Any face in view (not only a close one) keeps the robot awake; nobody there = sleep.
@@ -383,7 +395,7 @@ export default function Robot() {
       if (Date.now() - lastSeen.current > limit) goToSleep()
     }, 1000)
     return () => clearInterval(id)
-  }, [awake, keyboard, scene.kind, goToSleep, screen.active])
+  }, [awake, keyboard, scene.kind, profile, goToSleep, screen.active])
 
   useEffect(() => {
     if (!awake) return
@@ -466,7 +478,8 @@ export default function Robot() {
     say(T().wifiAsk)
   }
 
-  /** Lost key: no card, so the guest says or types the room number, then answers one booking question. */
+  /** Lost card: no card, so the guest says or types the room number; then the face (compared with that
+   *  room's guests only) and the voice, or one booking question for a guest who cannot speak (type B). */
   const startLostKey = () => {
     pending.current = null
     purpose.current = 'key'
@@ -480,20 +493,22 @@ export default function Robot() {
   const identifyLost = async (input: { audio?: string; text?: string }) => {
     if (scene.kind !== 'lostid' && scene.kind !== 'lostq') return
     const current = scene
-    const tries = current.tries
     const tt = T()
     setBusy(true)
     try {
       const my = epoch.current
       if (current.kind === 'lostid') {
-        // Step 1: the room number. A question follows whatever the room, so nothing is revealed here.
+        // Step 1: the room number. A face check follows whatever the room, so nothing is revealed here.
+        const tries = current.tries
         const r = await api.lostIdentify({ ...input, lang: langRef.current })
         if (my !== epoch.current) return
-        if (r.trace) addTrace('Lost key: room number', r.trace)
+        if (r.trace) addTrace('Lost card: room number', r.trace)
         setLastHeard('•••')
-        if ('next' in r && r.next === 'question') {
-          setScene({ kind: 'lostq', lost: r.lost, question: r.question.text, tries })
-          say(r.question.text)
+        if (r.next === 'verify') {
+          voiceOk.current = false // known only once the face has picked the guest
+          lastStep.current = -1
+          say(tt.lostThanks)
+          setScene({ kind: 'qface', session: r.session, voiceNeeded: false, questionNeeded: false, status: null })
         } else if (r.reason === 'unavailable') say(tt.techRetry)
         else if (r.reason === 'not_heard') say(tt.didntHear)
         else if (r.reason === 'no_room' && tries + 1 < 3) {
@@ -505,32 +520,18 @@ export default function Robot() {
         }
         return
       }
-      // Step 2: the answer must fit the booking of exactly one guest of that room.
-      const r = await api.lostAnswer({ ...input, lang: langRef.current, lost: current.lost })
+      // After the face (lost card, or type B with a card): the answer must fit this guest's booking. One try.
+      const r = await api.verifyAnswer(current.session, { ...input, lang: langRef.current })
       if (my !== epoch.current) return
-      if (r.trace) addTrace('Lost key: booking question', r.trace)
+      if (r.trace) addTrace('Booking question', r.trace)
       setLastHeard('•••') // an answer about the booking: not for the screen
-      if (r.found && r.next === 'verify') {
-        setProfile(r.profile)
-        voiceOk.current = !r.voice_needed
-        lastStep.current = -1
-        say(tt.lostThanks)
-        setScene({ kind: 'qface', session: r.session, voiceNeeded: r.voice_needed, status: null })
-      } else if (r.found && r.next === 'locked') {
-        setScene({ kind: 'menu' })
-        sayError(tt.maxAttempts) // three failed checks: wait for staff (script 16.1)
-      } else if (r.found) {
-        setScene({ kind: 'menu' })
-        say(tt.seeReception) // no face template: the robot cannot verify this guest
-      } else if (r.reason === 'unavailable') say(tt.techRetry)
-      else if (r.reason === 'not_heard') say(tt.didntHear)
-      else if (r.reason !== 'too_many' && tries + 1 < 3) {
-        setScene({ kind: 'lostid', tries: tries + 1 })
-        say(tt.lostRetry)
-      } else {
-        setScene({ kind: 'menu' })
-        sayError(tt.lostNotFound)
+      if (r.ok) {
+        setBusy(false)
+        return void completeVerification(current.session)
       }
+      if (r.reason === 'unavailable') say(tt.techRetry)
+      else if (r.reason === 'not_heard') say(tt.didntHear)
+      else failVerification()
     } catch {
       sayError(tt.error)
     } finally {
@@ -636,54 +637,102 @@ export default function Robot() {
     waitForLeave.current = true // when this guest steps away and comes back: a fresh greeting
   }
 
-  /** After the face (or straight after the questions, without face consent): the voice, if agreed. */
-  const afterFace = (next: { room: string; session: string; consent: Consent }, face: boolean, who: Profile = 'A') => {
-    if (next.consent.voice && who !== 'B') {
-      const phrases = T().voicePhrases
-      const phrase = phrases[Math.floor(Math.random() * phrases.length)]
-      setScene({ kind: 'voice', ...next, face, phrase, tries: 0 })
-      say(T().voiceIntro(phrase), { queue: true })
-    } else finishCheckin()
+  /** A check-in step failed on the server: an expired or voided card shows the card again. */
+  const checkinError = (e: unknown) => {
+    if (/expired|checked out|consent/i.test((e as Error).message)) {
+      sayError(T().cardBad)
+      setScene({ kind: 'card' })
+    } else sayError(T().error)
   }
 
-  /** The booking answers fit: now the face (taken only once the robot is quiet), or straight to the voice. */
-  const afterQuestions = (current: { room: string; session: string; consent: Consent; faceNext: boolean }) => {
-    const next = { room: current.room, session: current.session, consent: current.consent }
-    if (current.faceNext) {
-      faceReadyAt.current = Infinity
-      setFaceProgress(0)
-      setScene({ kind: 'face', ...next })
-      say(T().faceIntro, { queue: true })
-      speaker.whenQuiet().then(() => (faceReadyAt.current = Date.now() + FACE_READY_MS))
-    } else {
-      say(T().noFace, { queue: true })
-      afterFace(next, false, profile ?? 'A')
+  type CheckinStep = { room: string; session: string; consent: Consent }
+
+  /** Check-in step 1 after the card: the face, taken only once the robot is quiet. */
+  const startFace = (next: CheckinStep, who: Profile) => {
+    faceReadyAt.current = Infinity
+    lookSaid.current = next.session // the intro below asks to look; the challenge loop does not repeat it
+    lastStep.current = 0
+    setVerifyProgress(0)
+    setFacePassed(false)
+    setScene({ kind: 'face', ...next })
+    say(who === 'C' ? T().faceIntroC : T().faceIntro, { queue: true })
+    speaker.whenQuiet().then(() => (faceReadyAt.current = Date.now() + FACE_READY_MS))
+  }
+
+  /** One question about the booking (type B, no voice consent, or type A's voice failed). */
+  const startQuestion = (next: CheckinStep) => {
+    setQuestions(null)
+    setQIndex(0)
+    setScene({ kind: 'questions', ...next })
+    say(T().bookingIntro, { queue: true })
+  }
+
+  /** After the face (or without face consent): the voice (A, C) or one booking question (B). */
+  const afterFace = async (next: CheckinStep, face: boolean, who: Profile = 'A') => {
+    if (!next.consent.voice || who === 'B') return startQuestion(next)
+    setBusy(true)
+    try {
+      const { text } = await api.enrollPhrase(next.session, langRef.current)
+      setScene({ kind: 'voice', ...next, face, phrase: text })
+      // A reads it on screen (the robot does not say it); C cannot see it, so the robot says it.
+      if (who === 'C') sayPhrase(T().voiceIntro, text, { queue: true })
+      else say(T().voiceRead, { queue: true })
+    } catch (e) {
+      setScene({ kind: 'menu' })
+      checkinError(e)
+    } finally {
+      setBusy(false)
     }
   }
 
-  /** Check-in step "voice": the guest reads a sentence; only the speaker embedding is kept. */
+  /** The end of the check-in: the server checks the profile's steps and only then saves face and voice. */
+  const completeCheckin = async (session: string) => {
+    setBusy(true)
+    try {
+      const r = await api.enrollComplete(session)
+      addTrace('Check-in', [{ agent: 'code: check-in complete', result: r.done ? 'saved' : 'incomplete', ms: 0, fallback: false }])
+      if (r.done) finishCheckin()
+      else {
+        setScene({ kind: 'menu' })
+        sayError(T().error)
+      }
+    } catch (e) {
+      checkinError(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Check-in step "voice": the guest says a short sentence; the server checks the words and
+   *  counts the tries. Only the speaker embedding is kept. */
   const submitVoice = async (wav: string) => {
     if (scene.kind !== 'voice') return
     const current = scene
     setBusy(true)
     try {
       const r = await api.enrollVoice(current.session, wav)
-      addTrace('Voice sample', r.saved ? r.trace : [{ agent: 'voice', result: r.reason, ms: 0, fallback: false }])
+      addTrace('Voice sample', r.trace ?? [{ agent: 'voice', result: r.saved ? 'saved' : r.reason, ms: 0, fallback: false }])
       if (r.saved) {
         say(T().voiceSaved)
-        finishCheckin()
-      } else if (current.tries + 1 < VOICE_TRIES) {
-        setScene({ ...current, tries: current.tries + 1 })
-        say(T().voiceRetry)
+        await completeCheckin(current.session)
+      } else if (r.reason === 'unavailable') {
+        say(T().techRetry) // Apertus failed, not the guest: no try used
+        if (profile === 'C') sayPhrase(T().voiceAgainC, current.phrase, { queue: true })
+      } else if (r.reason === 'repeat' || r.tries_left > 0) {
+        // 'repeat': only noise, or another script, no try used. Type C cannot read the sentence: say it again.
+        if (profile === 'C') sayPhrase(T().voiceAgainC, current.phrase)
+        else say(r.reason === 'repeat' ? T().didntHear : T().voiceRetry)
+      } else if (profile === 'C') {
+        // Type C has no booking question instead: the voice is the check.
+        setScene({ kind: 'menu' })
+        sayError(T().voiceFail)
       } else {
+        // Type A: noise or too little voice, so one booking question instead.
         say(T().voiceSkip)
-        finishCheckin()
+        startQuestion({ room: current.room, session: current.session, consent: current.consent })
       }
     } catch (e) {
-      if (/expired|checked out|consent/i.test((e as Error).message)) {
-        sayError(T().cardBad)
-        setScene({ kind: 'card' })
-      } else sayError(T().error)
+      checkinError(e)
     } finally {
       setBusy(false)
     }
@@ -705,8 +754,12 @@ export default function Robot() {
         if (voiceOk.current) return void completeVerification(session)
         if (r.reason === 'unavailable') {
           say(T().techRetry) // Apertus failed: no try was used
-          if (profile === 'C') say(T().repeatAfter(phrase), { queue: true })
-        } else if ((r.tries_left ?? 0) > 0) say(profile === 'C' ? T().repeatAfter(phrase) : T().voiceRetry)
+          if (profile === 'C') sayPhrase(T().repeatAfter, phrase, { queue: true })
+        } else if ((r.tries_left ?? 0) > 0) {
+          // 'repeat' (noise) and 'incomplete' (half the sentence) use no try
+          if (profile === 'C') sayPhrase(r.reason === 'repeat' || r.reason === 'incomplete' ? T().voiceAgainC : T().repeatAfter, phrase)
+          else say(r.reason === 'repeat' ? T().didntHear : r.reason === 'incomplete' ? T().voiceWhole : T().voiceRetry)
+        }
         else {
           api.verifyComplete(session).catch(() => {}) // counts the failed check for this guest (script 16.1)
           failVerification()
@@ -832,11 +885,17 @@ export default function Robot() {
                 return
               }
               if (r.next === 'verify') {
-                // Face already saved: face with liveness, then the voice reading a fresh sentence.
-                // It unlocks the answer to a question about the stay.
+                // Face already saved: face with liveness, then the voice reading a fresh sentence
+                // (type B: one booking question). It unlocks the answer to a question about the stay.
                 voiceOk.current = !r.voice_needed
                 lastStep.current = -1
-                setScene({ kind: 'qface', session: r.session, voiceNeeded: r.voice_needed, status: null })
+                setScene({
+                  kind: 'qface',
+                  session: r.session,
+                  voiceNeeded: r.voice_needed,
+                  questionNeeded: r.question_needed,
+                  status: null,
+                })
                 return
               }
               if (r.next === 'registered') {
@@ -847,10 +906,14 @@ export default function Robot() {
                 return
               }
               if (forQuestion) say(T().notCheckedIn, { queue: true }) // not enrolled: check in first
-              // First questions about the booking (checked by code), and only then the face and voice:
-              // nothing biometric is saved for someone who just holds a found card.
-              setScene({ kind: 'questions', room: r.room, session: r.session, consent: r.consent, faceNext: r.next === 'enroll' })
-              say(T().bookingIntro, { queue: true })
+              // The face first, then the voice or a booking question by profile. The server holds
+              // face and voice and saves them only when the whole check-in passed (/complete).
+              const next = { room: r.room, session: r.session, consent: r.consent }
+              if (r.next === 'enroll') startFace(next, r.profile)
+              else {
+                say(T().noFace, { queue: true })
+                afterFace(next, false, r.profile)
+              }
               return
             }
           } catch {
@@ -933,11 +996,18 @@ export default function Robot() {
     return () => clearTimeout(id)
   }, [scene])
 
-  // ---------- questions: face with liveness (head turns), streamed to the backend ----------
+  // ---------- face with liveness (head turns), streamed to the backend ----------
+  // Check-in ('face': the server compares the frames with the challenge's first one and keeps the
+  // template) and verification ('qface': compared with the saved template). Same challenge, same guidance.
 
   useEffect(() => {
-    if (!awake || scene.kind !== 'qface' || !camera.active) return
-    const { session, voiceNeeded } = scene
+    if (!awake || (scene.kind !== 'qface' && scene.kind !== 'face') || !camera.active) return
+    if (scene.kind === 'face' && facePassed) return
+    const current = scene
+    const enrolling = current.kind === 'face'
+    const { session } = current
+    const voiceNeeded = current.kind === 'qface' && current.voiceNeeded
+    const questionNeeded = current.kind === 'qface' && current.questionNeeded
     let cancelled = false
     ;(async () => {
       if (lookSaid.current !== session) {
@@ -955,7 +1025,7 @@ export default function Robot() {
         const image = grab()
         if (image) {
           try {
-            const r = await api.verifyFrame(session, image)
+            const r = enrolling ? await api.enrollFrame(session, image) : await api.verifyFrame(session, image)
             if (cancelled) return
             const st = r.status
             lastSeen.current = Date.now()
@@ -963,6 +1033,7 @@ export default function Robot() {
             if (st.state === 'running' && st.step !== lastStep.current) {
               // Spoken guidance for each step of the challenge: look, turn, turn, look.
               lastStep.current = st.step
+              setFaceHint('') // position hints only before the turns
               const pose = st.steps[st.step]
               const tt = T()
               if (st.step === 0)
@@ -980,22 +1051,62 @@ export default function Robot() {
             if (st.state === 'accepted') {
               cheer()
               flashFace()
-              if (voiceNeeded && !voiceOk.current) {
+              if (current.kind === 'face') {
+                setFacePassed(true)
+                setTurn('none')
+                say(T().faceSaved)
+                afterFace({ room: current.room, session, consent: current.consent }, true, profile ?? 'A')
+                return
+              }
+              // Lost card: only now does the robot know who it is (the face picked the guest of the room).
+              const who = 'guest' in r ? r.guest : undefined
+              if (who) {
+                setProfile(who.profile)
+                if (who.profile === 'B') setKeyboard(true)
+              }
+              if (who ? who.question_needed : questionNeeded) {
+                // Type B (cannot speak), or a lost card without a voice template: one booking question.
+                const { question } = await api.verifyQuestion(session, langRef.current)
+                if (cancelled) return
+                if (!question) {
+                  setScene({ kind: 'menu' })
+                  say(T().seeReception) // nothing in the booking to ask about
+                  return
+                }
+                setScene({ kind: 'lostq', session, question: question.text })
+                say(question.text)
+                return
+              }
+              if ((who ? who.voice_needed : voiceNeeded) && !voiceOk.current) {
                 // A fresh sentence to read aloud: shown on screen, or spoken for a guest who cannot see.
                 const { text } = await api.verifyPhrase(session, langRef.current)
                 if (cancelled) return
                 setScene({ kind: 'qvoice', session, phrase: text })
-                say(profile === 'C' ? T().repeatAfter(text) : T().readAloud)
+                if ((who?.profile ?? profile) === 'C') sayPhrase(T().repeatAfter, text)
+                else say(T().readAloud)
               } else completeVerification(session)
               return
             }
             if (st.state === 'rejected') {
               addTrace('Face check', [{ agent: 'code: face + liveness', result: 'rejected', ms: 0, fallback: false }])
+              if (enrolling && ((r as { attempts_left?: number }).attempts_left ?? 0) > 0) {
+                // Check-in: a new challenge starts with the next frame, after the robot has spoken.
+                lastStep.current = 0
+                setVerifyProgress(0)
+                setTurn('none')
+                say(T().faceRetry)
+                await speaker.whenQuiet()
+                await sleep(FACE_READY_MS)
+                continue
+              }
               failVerification()
               return
             }
-          } catch {
-            failVerification()
+          } catch (e) {
+            if (enrolling) {
+              setScene({ kind: 'menu' })
+              checkinError(e)
+            } else failVerification()
             return
           }
         }
@@ -1008,62 +1119,37 @@ export default function Robot() {
   }, [awake, scene, camera.active, grab]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (scene.kind !== 'qface' || !awake) setTurn('none')
+    if ((scene.kind !== 'qface' && scene.kind !== 'face') || !awake) setTurn('none')
   }, [scene.kind, awake])
 
-  // ---------- check-in step 2: face, taken automatically once it holds still ----------
+  // ---------- check-in face: spoken position hints before the head turns ----------
 
   useEffect(() => {
-    if (scene.kind !== 'face' || facePassed || capturing.current) return
+    if (scene.kind !== 'face' || facePassed || lastStep.current !== 0) return
     if (speaker.busy || Date.now() < faceReadyAt.current) return // let the robot finish, then a short pause
     const p = presence.last
     if (!p) return
     const tt = T()
     let hint = ''
-    if (p.faces === 0) hint = tt.faceNone
+    const blind = profile === 'C' // cannot see the camera: "towards my voice", and which way to step
+    if (p.faces === 0) hint = blind ? tt.faceNoneC : tt.faceNone
     else if (p.faces > 1) hint = tt.faceMany
     else if (p.size < FACE_MIN_SIZE) hint = tt.faceFar
-    else if (Math.abs(p.x - 0.5) > FACE_MAX_OFFSET) hint = tt.faceCenter
+    else if (Math.abs(p.x - 0.5) > FACE_MAX_OFFSET)
+      // The frame is not mirrored: a face on the image's left is the guest standing too far to their right.
+      hint = blind ? (p.x < 0.5 ? tt.faceStepLeftC : tt.faceStepRightC) : tt.faceCenter
     setFaceHint(hint)
     const now = Date.now()
     const last = lastHint.current
     // Spoken guidance instead of text: only when the robot is quiet, and not too often.
-    if (hint && !speaker.busy && now - last.at > (hint === last.text ? HINT_REPEAT_MS : HINT_GAP_MS)) {
+    if (hint && now - last.at > (hint === last.text ? HINT_REPEAT_MS : HINT_GAP_MS)) {
       lastHint.current = { text: hint, at: now }
       say(hint)
     }
-    const next = hint ? Math.max(0, faceProgress - FACE_STEP) : Math.min(1, faceProgress + FACE_STEP)
-    setFaceProgress(next)
-    if (next < 1) return
-
-    capturing.current = true
-    const image = grab()
-    const current = scene
-    ;(async () => {
-      try {
-        if (!image) throw new Error('no frame')
-        await api.enroll(current.session, image)
-        setFacePassed(true)
-        cheer()
-        flashFace()
-        say(T().faceSaved)
-        afterFace({ room: current.room, session: current.session, consent: current.consent }, true, profile ?? 'A')
-      } catch (e) {
-        if (/expired|checked out|consent/i.test((e as Error).message)) {
-          sayError(T().cardBad)
-          setScene({ kind: 'card' })
-        } else {
-          say(T().faceRetry)
-          setFaceProgress(0)
-        }
-      } finally {
-        capturing.current = false
-      }
-    })()
     // Runs once per presence reading (about 3 times a second), not on every state change.
   }, [presence.last]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ---------- check-in step 3: two questions (code picks, Apertus phrases, checks and hears) ----------
+  // ---------- check-in: one booking question (code picks and checks, Apertus hears) ----------
 
   useEffect(() => {
     if (scene.kind !== 'questions' || questions) return
@@ -1075,7 +1161,7 @@ export default function Robot() {
       .then((r) => {
         if (cancelled) return
         addTrace('Booking questions', r.trace)
-        if (!r.questions.length) return afterQuestions(current) // nothing in the booking to ask about
+        if (!r.questions.length) return completeCheckin(current.session) // nothing in the booking to ask about
         setQuestions(r.questions)
         setQIndex(0)
       })
@@ -1110,10 +1196,12 @@ export default function Robot() {
         say(T().thanks[qIndex % T().thanks.length])
         setQIndex((i) => i + 1)
       } else if (r.verified) {
+        // Keep `questions` while /complete runs: clearing it here made the loader above fetch the
+        // questions again, and once /complete had closed the session that failed into the card scan.
+        // The next scene (done / menu) and resetFlow clear them.
         cheer()
-        setQuestions(null)
         say(T().thanks[0])
-        afterQuestions(current)
+        await completeCheckin(current.session)
       } else {
         // Not all answers fit the booking: no face is saved; counts as a failed check (script 16.1).
         setQuestions(null)
@@ -1132,8 +1220,10 @@ export default function Robot() {
 
   // ---------- look ----------
 
+  // Not for type B: the microphone is off for them (see useMicLevel above).
   const listening =
     awake &&
+    profile !== 'B' &&
     someoneClose &&
     !busy &&
     !speaker.busy &&
@@ -1156,10 +1246,8 @@ export default function Robot() {
       ? t.showQr
       : faceOk
         ? t.camDone
-        : scene.kind === 'face'
-          ? faceProgress >= 1
-            ? t.camSaving
-            : faceHint.replace(/\.$/, '') || t.camHold
+        : scene.kind === 'face' && faceHint
+          ? faceHint.replace(/\.$/, '')
           : turn === 'left'
             ? t.camLeft
             : turn === 'right'
@@ -1208,7 +1296,7 @@ export default function Robot() {
   // The sentence to read aloud, large under the face (not for a guest who cannot see: the robot says it).
   const readPhrase =
     preview.message ??
-    (scene.kind === 'qvoice' && profile !== 'C'
+    ((scene.kind === 'qvoice' || scene.kind === 'voice') && profile !== 'C'
       ? scene.phrase
       : scene.kind === 'wifi'
         ? `${t.wifiNetwork}: ${scene.ssid}\n${t.wifiPassword}: ${scene.password}`
@@ -1218,7 +1306,7 @@ export default function Robot() {
 
   // "Your turn": a short cue each time the robot starts listening (after it has spoken).
   useEffect(() => {
-    if (!listening || profile === 'B') return // B cannot hear it; the caption says what to do
+    if (!listening) return // never for B (microphone off); the caption says what to do
     if (Date.now() - lastCue.current < LISTEN_CUE_GAP_MS) return
     lastCue.current = Date.now()
     playCue('listen')
@@ -1271,9 +1359,6 @@ export default function Robot() {
           </button>
           <Link to="/guests" className="robotpage__staff">
             Test guests
-          </Link>
-          <Link to="/reception" className="robotpage__staff">
-            {t.staffLink}
           </Link>
         </nav>
       )}
@@ -1373,7 +1458,7 @@ export default function Robot() {
           <motion.span
             className="faceprogress"
             aria-hidden="true"
-            animate={{ scaleX: faceProgress }}
+            animate={{ scaleX: verifyProgress }}
             transition={{ type: 'spring', stiffness: 120, damping: 20 }}
           />
         )}
@@ -1423,8 +1508,8 @@ export default function Robot() {
         mode={camMode}
         success={camMode === 'card' ? scanOk : faceOk}
         label={camLabel}
-        progress={scene.kind === 'face' ? faceProgress : verifyProgress}
-        turn={scene.kind === 'qface' ? turn : 'none'}
+        progress={verifyProgress}
+        turn={scene.kind === 'qface' || scene.kind === 'face' ? turn : 'none'}
       />
 
       <OnScreenKeyboard

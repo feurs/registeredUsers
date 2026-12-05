@@ -82,10 +82,19 @@ type Options = {
   minVoicedMs?: number
   /** Bind the sound to the face on camera: only speech while these lips move counts. Null = off. */
   lips?: LipCheck | null
+  /** Longest pause this step needs (ms): a sentence repeated from memory has pauses. The longer of
+   *  this and the pause set in the staff panel counts. */
+  minPauseMs?: number
   onUtterance?: (wavBase64: string, ms: number) => void
 }
 
-export function useMicLevel({ ignore = false, minVoicedMs = MIN_VOICED_MS, lips = null, onUtterance }: Options = {}) {
+export function useMicLevel({
+  ignore = false,
+  minVoicedMs = MIN_VOICED_MS,
+  lips = null,
+  minPauseMs = 0,
+  onUtterance,
+}: Options = {}) {
   const [level, setLevel] = useState(0) // 0..1 dB meter
   const [threshold, setThreshold] = useState(0) // 0..1 dB meter: speech starts above this
   const [speaking, setSpeaking] = useState(false)
@@ -116,6 +125,8 @@ export function useMicLevel({ ignore = false, minVoicedMs = MIN_VOICED_MS, lips 
   minVoiced.current = minVoicedMs
   const lipCheck = useRef(lips)
   lipCheck.current = lips
+  const minPause = useRef(minPauseMs)
+  minPause.current = minPauseMs
   const lastRestart = useRef(0)
   const restartRef = useRef<() => void>(() => {})
 
@@ -293,7 +304,7 @@ export function useMicLevel({ ignore = false, minVoicedMs = MIN_VOICED_MS, lips 
             }
             peak = Math.max(peak, smooth)
             // The guest paused long enough: the answer is complete.
-            if (now - lastLoud > pause.current) end(true)
+            if (now - lastLoud > Math.max(pause.current, minPause.current)) end(true)
             else if (now - capStart > MAX_UTTERANCE_MS) end(false)
           }
           if (now - lastUi > 1000 / UI_FPS) {

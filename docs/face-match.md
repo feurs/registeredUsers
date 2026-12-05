@@ -9,7 +9,7 @@ Face models and QR reading run on this machine. Apertus takes no part in the mat
 
 | Path | What it is |
 |---|---|
-| `src/client/` | React + Vite + TypeScript panel (port 5180): `/` home, `/verify` (card, then face), `/reception` (simulated desk that issues cards), and `/lab` (raw frame-to-frame match plus Apertus descriptions). Proxies `/api/*` to the backend. |
+| `src/client/` | React + Vite + TypeScript panel (port 5180): `/` home, `/verify` (card, then face), `/guests` (adds guests and issues their cards), and `/lab` (raw frame-to-frame match plus Apertus descriptions). Proxies `/api/*` to the backend. |
 | `src/server/app/main.py` | FastAPI backend (port 5181): reception, card scan, face enrolment, face check, and the lab endpoints. Keeps the Apertus key out of the browser. |
 | `src/server/app/cards.py` | Signs and checks room cards, draws and reads QR codes (OpenCV). |
 | `src/server/app/guests.py` | In-memory guests and robot sessions, including the liveness challenge and the accept / reject decision. |
@@ -73,7 +73,7 @@ cd src/server && uv run uvicorn app.main:app --port 5181 --reload
 cd src/client && npm run dev
 ```
 
-Open http://localhost:5180/reception, issue a card, and show the QR code to the webcam (photo on a phone works). Then open http://localhost:5180 and tap **Verify / Help**. The raw frame-to-frame match is at http://localhost:5180/lab; untick **Send frames to Apertus** there to keep everything local.
+Open http://localhost:5180/guests, add a guest, and show the QR code to the webcam (photo on a phone works). Then open http://localhost:5180 and tap **Verify / Help**. The raw frame-to-frame match is at http://localhost:5180/lab; untick **Send frames to Apertus** there to keep everything local.
 
 Backend settings via environment or `.env.local`: `FACE_MODELS_DIR`, `YUNET_MODEL`, `SFACE_MODEL`, `LLM_BASE_URL`, `LLM_API_KEY`. API docs: http://127.0.0.1:5181/docs.
 
