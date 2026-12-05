@@ -1,0 +1,53 @@
+/* Background: a still night sky (see Space.tsx). No animation. */
+
+.starfield {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background: #000;
+  pointer-events: none;
+}
+
+/* Faint purple nebula in two corners, fading to black long before the centre.
+   Each gradient fades in many small steps, so there are no visible rings. */
+.starfield__nebula {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      ellipse 70% 60% at 100% 0%,
+      rgb(137 85 245 / 0.5) 0%,
+      rgb(137 85 245 / 0.34) 20%,
+      rgb(120 70 220 / 0.18) 40%,
+      rgb(100 60 200 / 0.07) 60%,
+      rgb(90 50 180 / 0.02) 80%,
+      transparent 100%
+    ),
+    radial-gradient(
+      ellipse 65% 55% at 0% 100%,
+      rgb(110 90 255 / 0.4) 0%,
+      rgb(110 90 255 / 0.26) 22%,
+      rgb(100 75 230 / 0.13) 44%,
+      rgb(90 60 200 / 0.04) 66%,
+      rgb(80 50 180 / 0.01) 85%,
+      transparent 100%
+    );
+}
+
+.starfield__stars {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Very faint static grain: dark gradients show bands on 8-bit screens, the grain hides them.
+   Overlay blend: it only changes coloured areas, pure black stays black (no grey fog). */
+.starfield__grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.35;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}

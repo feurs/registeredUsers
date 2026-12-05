@@ -5,8 +5,8 @@ import RobotFace, { type FaceState, type Turn } from '../components/RobotFace'
 import OnScreenKeyboard from '../components/OnScreenKeyboard'
 import Sparkles from '../components/robot/Sparkles'
 import SpeechBubble from '../components/robot/SpeechBubble'
-import CameraFrame from '../components/robot/CameraFrame'
-import Aurora from '../components/robot/Aurora'
+import CameraFrame, { type CamMode } from '../components/robot/CameraFrame'
+import Space from '../components/robot/Space'
 import AgentTrace, { type TraceEntry } from '../components/robot/AgentTrace'
 import SettingsPanel from '../components/robot/SettingsPanel'
 import { useCamera } from '../hooks/useCamera'
@@ -56,6 +56,13 @@ const HINT_GAP_MS = 3500
 const HINT_REPEAT_MS = 7000
 /** Wi-Fi details stay on screen this long, then they are cleared (script 15.2). */
 const WIFI_SHOWN_MS = 30_000
+/** Dev panel (?staff): ready-made phrases, said by Piper as if the guest had spoken them. */
+const DEV_PHRASES: Record<Lang, { checkIn: string; lostKey: string }> = {
+  en: { checkIn: 'I would like to check in, please.', lostKey: 'I lost my key card.' },
+  de: { checkIn: 'Ich möchte bitte einchecken.', lostKey: 'Ich habe meine Schlüsselkarte verloren.' },
+}
+/** Steps that use the camera, not speech: what is said there is ignored. */
+const CAMERA_STEPS = ['card', 'face', 'qcard', 'qface', 'wcard']
 /** "Sorry, I did not catch that" at most this often (noise must not make the robot chatty). */
 const DIDNT_HEAR_GAP_MS = 8000
 /** TEMPORARY, for testing: show on screen what the robot heard. Set to false for the demo. */
@@ -158,6 +165,8 @@ export default function Robot() {
   // From the room card: A standard, B cannot hear or speak (text + keyboard), C cannot see (voice only).
   const [profile, setProfile] = useState<Profile | null>(null)
   const [chat, setChat] = useState<ChatTurn[]>([]) // context for the concierge agent, never shown
+  // The guest's choice to type: kept for the whole visit (hidden during camera and voice steps, back
+  // afterwards, with the robot's words as text), reset only when the robot goes to sleep.
   const [keyboard, setKeyboard] = useState(false)
   const [traces, setTraces] = useState<TraceEntry[]>([])
   const [showAgents, setShowAgents] = useState(false)
@@ -178,12 +187,24 @@ export default function Robot() {
     clearTimeout(scanOkTimer.current)
     scanOkTimer.current = setTimeout(() => setScanOk(false), 1100)
   }, [])
-  // Background: edge light by default; ?bg=black or the staff button for plain black (remembered on this screen).
-  const [aurora, setAurora] = useState(
-    () => params.get('bg') === 'aurora' || (params.get('bg') !== 'black' && localStorage.getItem('robot.bg') !== 'black'),
+  // The same for the round face camera: a check mark once the face is saved or the check passed.
+  const [faceOk, setFaceOk] = useState(false)
+  const faceOkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const flashFace = useCallback(() => {
+    setFaceOk(true)
+    clearTimeout(faceOkTimer.current)
+    faceOkTimer.current = setTimeout(() => setFaceOk(false), 1100)
+  }, [])
+  // Background: night sky by default; ?bg=black or the staff button for plain black (remembered on this screen).
+  const [space, setSpace] = useState(
+    () => params.get('bg') === 'space' || (params.get('bg') !== 'black' && localStorage.getItem('robot.bg') !== 'black'),
   )
   // face
   const [faceProgress, setFaceProgress] = useState(0)
+  // what the guest should fix before the face is saved ("A bit closer, please."), shown under the camera
+  const [faceHint, setFaceHint] = useState('')
+  // face check with head turns: share of the challenge's steps done (0..1), drawn as the camera's ring
+  const [verifyProgress, setVerifyProgress] = useState(0)
   // liveness check: which way the guest should turn now (the eyes and an arrow show it)
   const [turn, setTurn] = useState<Turn>('none')
   const [facePassed, setFacePassed] = useState(false)
@@ -253,6 +274,8 @@ export default function Robot() {
     setBusy(false)
     setChat([])
     setFaceProgress(0)
+    setFaceHint('')
+    setVerifyProgress(0)
     setFacePassed(false)
     setQuestions(null)
     setQIndex(0)
@@ -262,7 +285,6 @@ export default function Robot() {
 
   const toMenu = useCallback(() => {
     resetFlow()
-    setKeyboard(false)
     setScene({ kind: 'menu' })
     say(T().hello)
   }, [resetFlow, say, T])
@@ -304,9 +326,15 @@ export default function Robot() {
 
   // ---------- presence: wake up, stay awake, sleep ----------
 
+  // Page hidden (other tab, minimised, window covered) or another robot screen took over: the robot
+  // forgets everything, as when the guest leaves. Staff mode (?staff / ?debug) only pauses, so a developer
+  // can switch windows without losing the current step; the away timer below waits while paused.
   useEffect(() => {
-    if (!screen.active && awake) goToSleep()
-  }, [screen.active, awake, goToSleep])
+    if (!screen.active && awake && !staff) goToSleep()
+  }, [screen.active, awake, goToSleep, staff])
+  useEffect(() => {
+    if (staff && screen.active) lastSeen.current = Date.now() // back from a pause: count the away time from now
+  }, [staff, screen.active])
 
   useEffect(() => {
     if (!screen.active) return
@@ -319,7 +347,7 @@ export default function Robot() {
   }, [presence.near, presence.last, awake, wake, screen.active])
 
   useEffect(() => {
-    if (!awake) return
+    if (!awake || !screen.active) return // paused (staff mode only; otherwise the robot is asleep already)
     const limit = keyboard
       ? AWAY_MS.typing
       : scene.kind === 'card' || scene.kind === 'qcard' || scene.kind === 'wcard'
@@ -331,7 +359,7 @@ export default function Robot() {
       if (Date.now() - lastSeen.current > limit) goToSleep()
     }, 1000)
     return () => clearInterval(id)
-  }, [awake, keyboard, scene.kind, goToSleep])
+  }, [awake, keyboard, scene.kind, goToSleep, screen.active])
 
   useEffect(() => {
     if (!awake) return
@@ -349,7 +377,6 @@ export default function Robot() {
 
   const startCheckin = useCallback(() => {
     resetFlow()
-    setKeyboard(false)
     setScene({ kind: 'card' })
     say(T().cardPrompt)
   }, [resetFlow, say, T])
@@ -411,7 +438,6 @@ export default function Robot() {
   /** Wi-Fi (script 10-13): the room card proves guest access; no face, no voice. */
   const startWifi = () => {
     pending.current = null
-    setKeyboard(false)
     setScene({ kind: 'wcard' })
     say(T().wifiAsk)
   }
@@ -422,8 +448,8 @@ export default function Robot() {
     purpose.current = 'key'
     setScene({ kind: 'lostid', tries: 0 })
     // Spoken by default; the keyboard opens by itself only for a guest who cannot speak (type B).
-    // Anyone else can still tap the key button.
-    setKeyboard(profile === 'B')
+    // Anyone else can still tap the key button, and a guest who already types keeps the keyboard.
+    if (profile === 'B') setKeyboard(true)
     say(profile === 'B' ? T().lostAskTyped : T().lostAsk)
   }
 
@@ -450,7 +476,6 @@ export default function Robot() {
           setScene({ kind: 'lostid', tries: tries + 1 })
           say(tt.lostRoomAgain)
         } else {
-          setKeyboard(false)
           setScene({ kind: 'menu' })
           sayError(tt.lostNotFound)
         }
@@ -463,13 +488,11 @@ export default function Robot() {
       setLastHeard('•••') // an answer about the booking: not for the screen
       if (r.found && r.next === 'verify') {
         setProfile(r.profile)
-        setKeyboard(false)
         voiceOk.current = !r.voice_needed
         lastStep.current = -1
         say(tt.lostThanks)
         setScene({ kind: 'qface', session: r.session, voiceNeeded: r.voice_needed, status: null })
       } else if (r.found && r.next === 'locked') {
-        setKeyboard(false)
         setScene({ kind: 'menu' })
         sayError(tt.maxAttempts) // three failed checks: wait for staff (script 16.1)
       } else if (r.found) {
@@ -481,7 +504,6 @@ export default function Robot() {
         setScene({ kind: 'lostid', tries: tries + 1 })
         say(tt.lostRetry)
       } else {
-        setKeyboard(false)
         setScene({ kind: 'menu' })
         sayError(tt.lostNotFound)
       }
@@ -593,7 +615,6 @@ export default function Robot() {
 
   /** The end of the robot check-in: card activated. */
   const finishCheckin = () => {
-    setKeyboard(false)
     setScene({ kind: 'done' })
     cheer(true)
     later(1800, () => say(profile === 'C' ? T().doneC : T().done)) // after the jingle
@@ -612,7 +633,6 @@ export default function Robot() {
 
   /** The booking answers fit: now the face (taken only once the robot is quiet), or straight to the voice. */
   const afterQuestions = (current: { room: string; session: string; consent: Consent; faceNext: boolean }) => {
-    setKeyboard(false)
     const next = { room: current.room, session: current.session, consent: current.consent }
     if (current.faceNext) {
       faceReadyAt.current = Infinity
@@ -657,7 +677,7 @@ export default function Robot() {
   // Speech: the microphone hook cuts an utterance at the guest's pause and hands it over here.
   onHeard.current = async (wav: string) => {
     if (!awake || busyRef.current) return
-    if (['card', 'face', 'qcard', 'qface', 'wcard'].includes(scene.kind)) return
+    if (CAMERA_STEPS.includes(scene.kind)) return
     lastSeen.current = Date.now()
     if (scene.kind === 'voice') return void submitVoice(wav)
     if (scene.kind === 'lostid' || scene.kind === 'lostq') return void identifyLost({ audio: wav })
@@ -714,12 +734,41 @@ export default function Robot() {
     return () => void delete w.robotHear
   }, [debug])
 
+  // Dev panel (only with ?staff or ?debug): say a phrase as if the guest had spoken it. Piper turns the
+  // text into audio on the backend, and the WAV takes the microphone's path: speech-to-text, agents,
+  // then whatever the current step does with it.
+  const [devText, setDevText] = useState('')
+  const [devNote, setDevNote] = useState('')
+  const [devBusy, setDevBusy] = useState(false)
+  const devPhrase = scene.kind === 'voice' || scene.kind === 'qvoice' ? scene.phrase : ''
+  const devSay = async (text: string) => {
+    text = text.trim()
+    if (!text || devBusy) return
+    if (busyRef.current) return setDevNote('The robot is busy. Try again in a moment.')
+    if (CAMERA_STEPS.includes(scene.kind)) return setDevNote('This step uses the camera, not speech.')
+    setDevBusy(true)
+    setDevNote(`Saying “${text}”…`)
+    try {
+      const wav = await api.speechWav(text, langRef.current)
+      if (!awake) {
+        wake()
+        await new Promise((r) => setTimeout(r, 400)) // let React re-render, so onHeard sees the robot awake
+      }
+      onHeard.current(wav)
+      setDevNote(`Said “${text}”. See the agents panel for what was heard.`)
+    } catch (e) {
+      setDevNote(e instanceof Error ? e.message : 'Could not make the audio.')
+    } finally {
+      setDevBusy(false)
+    }
+  }
+
   const onTyped = (text: string) => {
     lastSeen.current = Date.now()
     if (scene.kind === 'questions') {
       if (question) submitAnswer(text)
     } else if (scene.kind === 'lostid' || scene.kind === 'lostq') identifyLost({ text })
-    else if (!['card', 'face', 'voice', 'qcard', 'qface', 'qvoice', 'wcard'].includes(scene.kind)) runCommand({ text })
+    else if (!CAMERA_STEPS.includes(scene.kind) && scene.kind !== 'voice' && scene.kind !== 'qvoice') runCommand({ text })
   }
 
   // ---------- check-in step 1: room card ----------
@@ -875,6 +924,7 @@ export default function Robot() {
         // robot has finished talking and the guest had a moment to lower the phone.
         lookSaid.current = session
         lastStep.current = 0
+        setVerifyProgress(0)
         say(profile === 'C' ? T().verifyLookC : T().verifyLook, { queue: true })
       }
       await speaker.whenQuiet()
@@ -888,6 +938,7 @@ export default function Robot() {
             if (cancelled) return
             const st = r.status
             lastSeen.current = Date.now()
+            setVerifyProgress(st.state === 'accepted' ? 1 : st.steps.length ? st.step / st.steps.length : 0)
             if (st.state === 'running' && st.step !== lastStep.current) {
               // Spoken guidance for each step of the challenge: look, turn, turn, look.
               lastStep.current = st.step
@@ -907,6 +958,7 @@ export default function Robot() {
             }
             if (st.state === 'accepted') {
               cheer()
+              flashFace()
               if (voiceNeeded && !voiceOk.current) {
                 // A fresh sentence to read aloud: shown on screen, or spoken for a guest who cannot see.
                 const { text } = await api.verifyPhrase(session, langRef.current)
@@ -951,6 +1003,7 @@ export default function Robot() {
     else if (p.faces > 1) hint = tt.faceMany
     else if (p.size < FACE_MIN_SIZE) hint = tt.faceFar
     else if (Math.abs(p.x - 0.5) > FACE_MAX_OFFSET) hint = tt.faceCenter
+    setFaceHint(hint)
     const now = Date.now()
     const last = lastHint.current
     // Spoken guidance instead of text: only when the robot is quiet, and not too often.
@@ -971,6 +1024,7 @@ export default function Robot() {
         await api.enroll(current.session, image)
         setFacePassed(true)
         cheer()
+        flashFace()
         say(T().faceSaved)
         afterFace({ room: current.room, session: current.session, consent: current.consent }, true, profile ?? 'A')
       } catch (e) {
@@ -1041,7 +1095,6 @@ export default function Robot() {
         afterQuestions(current)
       } else {
         // Not all answers fit the booking: no face is saved; counts as a failed check (script 16.1).
-        setKeyboard(false)
         setQuestions(null)
         setScene({ kind: 'menu' })
         sayError(T().bookingNoMatch)
@@ -1072,7 +1125,25 @@ export default function Robot() {
   const showKey = awake && profile !== 'C' && !['card', 'face', 'voice'].includes(scene.kind)
   // Asking for the room card: a live camera frame shows where to hold the QR code.
   const scanning = awake && ['card', 'qcard', 'wcard'].includes(scene.kind)
-  const camOpen = (scanning || scanOk) && profile !== 'C'
+  // Saving or checking the face: a round live camera with a progress ring, so the guest sees
+  // themselves turn and how far the check has come.
+  const faceCam = awake && ((scene.kind === 'face' && !facePassed) || scene.kind === 'qface')
+  const camMode: CamMode | null = profile === 'C' ? null : scanning || scanOk ? 'card' : faceCam || faceOk ? 'face' : null
+  const camOpen = camMode !== null
+  const camLabel =
+    camMode === 'card'
+      ? t.showQr
+      : faceOk
+        ? t.camDone
+        : scene.kind === 'face'
+          ? faceProgress >= 1
+            ? t.camSaving
+            : faceHint.replace(/\.$/, '') || t.camHold
+          : turn === 'left'
+            ? t.camLeft
+            : turn === 'right'
+              ? t.camRight
+              : t.camLook
   // The designer's four face states: thinking while Apertus or the backend works, speaking while
   // the voice plays, listening while the robot waits for the guest (microphone open, or typing).
   const autoState: FaceState = !awake
@@ -1139,7 +1210,7 @@ export default function Robot() {
 
   return (
     <main
-      className={`robotpage ${awake ? 'robotpage--awake' : 'robotpage--asleep'}${keyboardOn ? ' keyboard-open' : ''}${readPhrase && !camOpen ? ' robot-message-mode' : ''}${showCaption ? ' has-caption' : ''}${camOpen ? ' scan-open' : ''}${aurora ? ' robotpage--aurora' : ''}`}
+      className={`robotpage ${awake ? 'robotpage--awake' : 'robotpage--asleep'}${keyboardOn ? ' keyboard-open' : ''}${readPhrase && !camOpen ? ' robot-message-mode' : ''}${showCaption ? ' has-caption' : ''}${camOpen ? ' scan-open' : ''}${space ? ' robotpage--space' : ''}`}
       onPointerDown={() => {
         unlockAudio()
         if (awake) lastSeen.current = Date.now()
@@ -1149,7 +1220,7 @@ export default function Robot() {
         else if (!awake) wake()
       }}
     >
-      {aurora && <Aurora />}
+      {space && <Space />}
       {staff && (
         <nav className="staffbar" onClick={(e) => e.stopPropagation()}>
           <button
@@ -1157,13 +1228,13 @@ export default function Robot() {
             className="robotpage__agents-btn"
             title="Test background"
             onClick={() =>
-              setAurora((a) => {
-                localStorage.setItem('robot.bg', a ? 'black' : 'aurora')
+              setSpace((a) => {
+                localStorage.setItem('robot.bg', a ? 'black' : 'space')
                 return !a
               })
             }
           >
-            {aurora ? 'Black background' : 'Aurora background'}
+            {space ? 'Black background' : 'Space background'}
           </button>
           <button
             type="button"
@@ -1185,6 +1256,65 @@ export default function Robot() {
           </Link>
         </nav>
       )}
+      {staff && (
+        <section
+          className="devsay"
+          aria-label="Dev: say a phrase"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="devsay__title">Dev: say as the guest ({lang.toUpperCase()})</div>
+          <div className="devsay__row">
+            <button
+              type="button"
+              className="robotpage__agents-btn"
+              disabled={devBusy}
+              onClick={() => devSay(DEV_PHRASES[langRef.current].checkIn)}
+            >
+              Check in
+            </button>
+            <button
+              type="button"
+              className="robotpage__agents-btn"
+              disabled={devBusy}
+              onClick={() => devSay(DEV_PHRASES[langRef.current].lostKey)}
+            >
+              Lost key
+            </button>
+            {devPhrase && (
+              <button
+                type="button"
+                className="robotpage__agents-btn"
+                disabled={devBusy}
+                title={devPhrase}
+                onClick={() => devSay(devPhrase)}
+              >
+                Read the sentence
+              </button>
+            )}
+          </div>
+          <form
+            className="devsay__row"
+            onSubmit={(e) => {
+              e.preventDefault()
+              devSay(devText)
+            }}
+          >
+            <input
+              id="devsay-text"
+              className="devsay__input"
+              value={devText}
+              onChange={(e) => setDevText(e.target.value)}
+              placeholder={scene.kind === 'lostid' ? 'e.g. room two one four' : 'Any phrase, e.g. an answer'}
+              aria-label="Phrase to say"
+            />
+            <button type="submit" className="robotpage__agents-btn" disabled={devBusy || !devText.trim()}>
+              Say
+            </button>
+          </form>
+          {devNote && <div className="devsay__note">{devNote}</div>}
+        </section>
+      )}
 
       <div
         className="wrap"
@@ -1201,7 +1331,7 @@ export default function Robot() {
             level={mic.speaking ? mic.level : 0}
             asleep={!awake}
             joy={burst}
-            focus={camOpen ? { x: 0, y: 0.8 } : null}
+            focus={camMode === 'card' ? { x: 0, y: 0.8 } : null}
           />
         </div>
         <AnimatePresence mode="wait">
@@ -1218,7 +1348,7 @@ export default function Robot() {
             </motion.p>
           )}
         </AnimatePresence>
-        {scene.kind === 'face' && !facePassed && (
+        {scene.kind === 'face' && !facePassed && !camOpen && (
           <motion.span
             className="faceprogress"
             aria-hidden="true"
@@ -1267,7 +1397,14 @@ export default function Robot() {
         </div>
       </div>
 
-      <CameraFrame stream={camera.stream} show={camOpen} success={scanOk} label={t.showQr} />
+      <CameraFrame
+        stream={camera.stream}
+        mode={camMode}
+        success={camMode === 'card' ? scanOk : faceOk}
+        label={camLabel}
+        progress={scene.kind === 'face' ? faceProgress : verifyProgress}
+        turn={scene.kind === 'qface' ? turn : 'none'}
+      />
 
       <OnScreenKeyboard
         open={keyboardOn && !readPhrase}

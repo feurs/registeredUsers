@@ -169,7 +169,7 @@ export default function OnScreenKeyboard({
           <div className="keyboard-row">
             {key(',', () => type(','), '', t.comma)}
             {key('?', () => type('?'), '', t.question)}
-            {key(t.space, () => type(' '), 'space', t.space, <SpaceIcon />)}
+            {key(t.space, () => type(' '), 'spacebar', t.space, <SpaceIcon />)}
             {key('.', () => type('.'), '', '.')}
             {key(t.send, send, 'enter', t.send, <EnterIcon />)}
           </div>

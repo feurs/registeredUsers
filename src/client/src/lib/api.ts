@@ -276,4 +276,22 @@ export const api = {
     request<AnswerResult>(`/api/enroll/${session}/answer`, { question, answer, lang }),
   describe: (image: string, prompt: string, model: string) =>
     request<Description>('/api/describe', { image, prompt, model }),
+  /** Dev only: Piper says the text; returns base64 WAV, the same format the microphone hands over. */
+  speechWav: async (text: string, lang: Lang): Promise<string> => {
+    let res: Response
+    try {
+      res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, lang }),
+      })
+    } catch {
+      throw new Error('Backend not reachable')
+    }
+    if (!res.ok) throw new Error(`Text to speech failed (${res.status})`)
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    let bin = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    return btoa(bin)
+  },
 }
