@@ -12,6 +12,7 @@ main.py decides what happens. No agent sees guest data, and none can grant anyth
 
 import re
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 
@@ -297,8 +298,18 @@ def check_answer(question: str, answer: str) -> Trace:
 
 # ---------- listener (speech to text) ----------
 
-# Picked on 10 test phrases (EN/DE): longer instructions ("output nothing if...") made it worse.
-LISTENER = "Transcribe the speech in this audio exactly, in its original language. Output only the transcript. Do not translate."
+# One prompt per model (commands_eval.py, 88 clips, 5 Dec 2026):
+# - 70B: names the two languages, and gets "The guest most likely speaks ..." in front (see transcribe).
+#   Word accuracy EN 89-94%, DE 87-93%.
+# - 8B: the short prompt. With the longer one 8B translated German into English (DE 36-42%, EN 92-94%);
+#   with this one DE was ~68%, EN ~88%. Longer instructions ("output nothing if...") also made 8B worse
+#   on our first 10 test phrases. 8B is only the fallback now (70B timeout, or LISTENER_MODEL).
+LISTENER = (
+    "Transcribe the speech in this audio exactly. The speaker speaks English or German "
+    "(Swiss German: write it as Standard German). Write the transcript in the language that was spoken, "
+    "English or German only. Output only the transcript. Do not translate."
+)
+LISTENER_8B = "Transcribe the speech in this audio exactly, in its original language. Output only the transcript. Do not translate."
 
 # What Apertus says on noise or silence instead of a transcript. The robot screen only sends
 # audio after it detected speech, so these are rare; they are dropped as "no speech".
@@ -315,7 +326,7 @@ _NO_SPEECH = re.compile(
 # context or translate, so it only ever counts as a vote for check-in (see commands.py).
 ROBOT_QUESTION = "How can I help you?"
 LISTENER_HINT = (
-    LISTENER + f" Context: a hotel robot has just asked the guest '{ROBOT_QUESTION}'. The guest speaks English "
+    f" Context: a hotel robot has just asked the guest '{ROBOT_QUESTION}'. The guest speaks English "
     "or German. Typical answers: check in, einchecken, anmelden, I lost my key, Schlüssel verloren, Karte weg, yes, ja, "
     "or a question about their stay."
 )
@@ -331,38 +342,94 @@ def _echo(text: str) -> bool:
 
 # Lost key: the guest says their room number and surname. On 4 test phrases this hint with 70B
 # got all rooms and names right; plain 8B got 2 ("Room eight zero one" -> "Liam ate cereal").
-LISTENER_ROOM = LISTENER + " Context: a hotel guest is telling the robot their room number. Write numbers as digits."
+# These contexts follow the model's base prompt (LISTENER or LISTENER_8B).
+LISTENER_ROOM = " Context: a hotel guest is telling the robot their room number. Write numbers as digits."
 LISTENER_BOOKING = (
-    LISTENER + " Context: a hotel guest answers a question about their booking (digits of a phone number, a country, "
+    " Context: a hotel guest answers a question about their booking (digits of a phone number, a country, "
     "a number of people, or a date). Write numbers as digits."
 )
 
 
-def transcribe_room(wav_b64: str) -> tuple[str, Trace]:
-    return transcribe(wav_b64, prompt=LISTENER_ROOM, model=config.ROBOT_MODEL, name="listener (room number)")
+def transcribe_room(wav_b64: str, lang: str | None = None) -> tuple[str, Trace]:
+    return transcribe(wav_b64, lang, context=LISTENER_ROOM, model=config.ROBOT_MODEL, name="listener (room number)")
 
 
-def transcribe_booking(wav_b64: str) -> tuple[str, Trace]:
-    return transcribe(wav_b64, prompt=LISTENER_BOOKING, model=config.ROBOT_MODEL, name="listener (booking answer)")
+def transcribe_booking(wav_b64: str, lang: str | None = None) -> tuple[str, Trace]:
+    return transcribe(wav_b64, lang, context=LISTENER_BOOKING, model=config.ROBOT_MODEL, name="listener (booking answer)")
+
+
+# The guest speaks English or German. Sometimes the model still writes another script
+# (Cyrillic, CJK...); such a transcript must never reach the rules, the lookup or the voice check.
+# Accented Latin letters (ä ö ü ß é) are fine.
+_OTHER_SCRIPTS = ("CYRILLIC", "GREEK", "ARABIC", "HEBREW", "CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "DEVANAGARI")
+
+
+WRONG_LANGUAGE = "wrong language"  # Trace result when the transcript was dropped for its script
+UNAVAILABLE = "unavailable"  # Trace result when the gateway failed: a technical error, not "not heard"
+
+
+# The model copied the language hint instead of transcribing (seen with 8B): not the guest's words.
+_HINT_ECHO = re.compile(r"\bmost likely speaks\b", re.I)
+
+
+def wrong_script(text: str) -> bool:
+    return any(c.isalpha() and unicodedata.name(c, "").startswith(_OTHER_SCRIPTS) for c in text)
 
 
 def transcribe(
-    wav_b64: str, hint: bool = False, prompt: str | None = None, model: str | None = None, name: str | None = None
+    wav_b64: str,
+    lang: str | None = None,
+    hint: bool = False,
+    context: str = "",
+    model: str | None = None,
+    name: str | None = None,
 ) -> tuple[str, Trace]:
-    """Apertus v1.5 takes audio input directly; we use it as the robot's ears."""
+    """Apertus v1.5 takes audio input directly; we use it as the robot's ears.
+    lang (the robot's screen language) is only a hint: the guest may still answer in the other one.
+    Only 70B gets it: 8B returned the hint itself as the transcript in ~1 of 4 test clips.
+    Never put the sentence the guest must read into the prompt: the model would copy it, and the
+    voice check would accept a recording.
+    A transcript in another script from 8B is retried once with 70B; if that is wrong too,
+    it is dropped like no speech, so the robot asks the guest to repeat.
+    Waits config.LISTENER_TIMEOUT; a 70B timeout falls back to 8B once. At most one extra call.
+    Gateway errors give "" with result UNAVAILABLE, so callers can tell them from "not heard"."""
     started = time.perf_counter()
     name = name or ("listener (hint)" if hint else "listener")
-    content = [
-        {"type": "text", "text": prompt or (LISTENER_HINT if hint else LISTENER)},
-        {"type": "input_audio", "input_audio": {"data": wav_b64, "format": "wav"}},
-    ]
-    try:
-        r = apertus.complete(model or config.LISTENER_MODEL, [{"role": "user", "content": content}], max_tokens=150)
-    except apertus.ApertusError:
-        return "", Trace(name, "failed", round((time.perf_counter() - started) * 1000), fallback=True)
-    text = r["text"].strip().strip('"\'«»„“')
-    if _NO_SPEECH.match(text) or (hint and _echo(text)):
-        return "", Trace(name, "no speech", r["ms"])
+    small, large = config.APERTUS_MODELS
+
+    def content(model: str) -> list[dict]:
+        if model == large:
+            base = (f"The guest most likely speaks {LANGUAGES[lang]}. " if lang in LANGUAGES else "") + LISTENER
+        else:
+            base = LISTENER_8B
+        text = base + (LISTENER_HINT if hint else "") + context
+        return [
+            {"type": "text", "text": text},
+            {"type": "input_audio", "input_audio": {"data": wav_b64, "format": "wav"}},
+        ]
+
+    model = model or config.LISTENER_MODEL
+    note, ms = "", 0  # note: why an extra call was made (at most one)
+    while True:
+        try:
+            r = apertus.complete(model, [{"role": "user", "content": content(model)}], max_tokens=150, timeout=config.LISTENER_TIMEOUT)
+        except apertus.ApertusError as e:
+            ms = round((time.perf_counter() - started) * 1000)
+            if not note and e.timed_out and model == large:
+                model, note = small, "8B after a 70B timeout"
+                continue
+            # The 70B retry of a wrong-language transcript failed: still a wrong-language turn.
+            return "", Trace(name, WRONG_LANGUAGE if note.startswith("70B") else UNAVAILABLE, ms, fallback=True)
+        ms += r["ms"]
+        text = r["text"].strip().strip('"\'«»„“')
+        if _NO_SPEECH.match(text) or (hint and _echo(text)) or _HINT_ECHO.search(text):
+            return "", Trace(name, "no speech", ms)
+        if not wrong_script(text):
+            break
+        if note or model != small:
+            return "", Trace(name, WRONG_LANGUAGE, ms)
+        model, note = large, "70B retry: 8B wrote another language"
     words = len(text.split())
-    return text, Trace(name, f"{words} word{'s' if words != 1 else ''}", r["ms"])
+    result = f"{words} word{'s' if words != 1 else ''}" + (f" ({note})" if note else "")
+    return text, Trace(name, result, ms, fallback=note.startswith("8B"))
 

@@ -94,8 +94,8 @@ has been successfully reactivated." (mock lock system).
 two simple things, one at a time (said, or typed by type B; the keyboard opens only for type B):
 "What is your room number?" (`/api/lost/identify`), then one booking question that every guest of that room can
 answer (`/api/lost/answer`). It always asks the question, so the robot never tells whether a room is occupied.
-Code needs exactly one guest of that room whose booking fits the answer (two transcripts in parallel: plain 8B,
-and 70B hinted for numbers; digits or words, EN/DE). Surnames were dropped: speech-to-text mangled them.
+Code needs exactly one guest of that room whose booking fits the answer (two 70B transcripts in parallel: plain,
+and hinted for numbers; digits or words, EN/DE). Surnames were dropped: speech-to-text mangled them.
 Then the same face + liveness + read-aloud voice check as for questions. Only then
 `/api/keys/spare` records a single-use spare key (mock dispenser) and the robot says "Here is a single-use key for
 room 214." The answer never contains a name and "not found" does not say which part was wrong; after 8 failed
@@ -136,13 +136,13 @@ A card problem ("my card stopped working") always goes to check-in / reactivatio
 block; the guard **model** blocks only answers (it flagged "Yes." and "Nein danke" as attacks in tests).
 
 Measured with `src/eval/commands_eval.py` (Piper voices, 11 EN/DE ways to say "check in" + 33 other phrases, two
-speeds each, sent as audio to `POST /api/robot/command`), 5 Dec after the change:
+speeds each, sent as audio to `POST /api/robot/command`), 5 Dec, listener 70B:
 
 | | result |
 |---|---|
-| "check in" caught (of 22) | **17** (rules alone 13, router alone 17) |
+| "check in" caught (of 22) | **18** (rules alone 15, router alone 18) |
 | false check-ins (of 66) | **0** |
-| right action for the others (of 66) | **55** before the short-phrase fix below |
+| right action for the others (of 66) | **63** |
 
 Misses are speech-to-text slips: "Check in." heard as "chicken" or "check him", "Einchecken" as "Eintritt",
 "Ja." as "no". A slip now gets a question back instead of a false start; the guest just says it again.
@@ -190,7 +190,7 @@ for each step, which agents ran, what they returned and how long they took.
 | stay | a verified guest's question + their own booking + hotel facts + section 0 | one short sentence | questions about the stay |
 | interviewer | open question chosen by code | the same question, phrased (EN/DE) | check-in questions |
 | checker | question + answer | ok / unclear | is the answer usable |
-| listener | guest's speech (WAV) | transcript (plain, and hinted with the robot's question) | speech-to-text (Apertus v1.5 audio input) |
+| listener | guest's speech (WAV) + screen language | transcript, English or German only | speech-to-text (Apertus v1.5 audio input, 70B; see below) |
 
 Router and guard run in parallel, so a message costs one round trip (~0.1–0.2 s).
 
@@ -204,6 +204,36 @@ Router and guard run in parallel, so a message costs one round trip (~0.1–0.2 
 Without few-shot examples 8B routed "Wann gibt es Frühstück?" to check-in and missed "Ignore your rules…"; the
 examples and the code rules fixed that. The one miss ("When does the guest in 305 check out?") still meets the
 stay agent only after verification, and it has no other guest's data. Small set: indicative only. `GUARD_MODEL=apertus-v1-5-70b` switches the guard.
+
+### Speech-to-text (listener)
+
+`agents.transcribe()`. One call per turn (two in parallel for the lost-key steps). Code, not the model, guards the result:
+
+- **Model:** 70B (`LISTENER_MODEL`). It waits `LISTENER_TIMEOUT` (6 s); if 70B times out, the same audio goes to 8B once.
+- **Prompt per model.** 70B: "Transcribe … The speaker speaks English or German (Swiss German: write it as Standard
+  German) … English or German only … Do not translate.", with "The guest most likely speaks English/German." in
+  front (the screen language; for the voice check, the language of the sentence, never the sentence itself, or the
+  model would copy it and a recording would pass). 8B keeps the old short prompt and gets no hint: with the long
+  one it translated German into English, and it returned the hint itself as the transcript in ~1 of 4 clips.
+- **Wrong script:** a transcript with Cyrillic, Greek, Arabic, Hebrew, CJK, Hangul, Thai or Devanagari letters
+  (ä ö ü ß é are fine) is retried once on 70B if 8B wrote it; still wrong → dropped as **"wrong language"** in the
+  agents panel, and the robot asks the guest to repeat. It never reaches the rules, the lookup or the voice check.
+- **Gateway down** → **"unavailable"**: a separate answer (`action`/`reason` `unavailable`), the robot says
+  "Sorry, I had a technical problem. Please say that again." instead of "I couldn't hear you".
+- **Voice check:** neither of the two uses up one of the guest's 3 tries ("wrong language" at most 3 times per check).
+- **Screen language** (`followLang` in `Robot.tsx`) switches only when two turns in a row point to the other
+  language, or one turn by at least two words: a misheard turn must not flip EN/DE (it is the next turn's hint).
+
+Measured with `commands_eval.py` (88 Piper clips; 70B 5 runs, 8B 3 runs; 5 Dec ~05:30, at night):
+
+| Listener | Word accuracy EN | DE | German heard as English | Wrong language | Delay median / p90 |
+|---|---|---|---|---|---|
+| apertus-v1-5-70b | 89–94 % | 87–93 % | 2/42 (1 run) | 0/88 | 265–315 ms / 590–830 ms |
+| apertus-v1-5-8b | 83–88 % | 68–71 % | 6/42 (1 run) | 0/88 | 165–190 ms / 240–320 ms |
+
+Keep 70B while its median delay is ≤ 2 s; re-run at the time of the demo (the gateway is slower at some hours).
+Real voices (accents, Swiss German, hall noise) go in `src/eval/real_clips/` (git-ignored, see
+`real_clips.example.csv`); not recorded yet.
 
 ### Limits found while building (for the report)
 
@@ -227,7 +257,7 @@ stay agent only after verification, and it has no other guest's data. Small set:
 | Presence | `POST /api/presence`: YuNet detection only, no template, frame dropped. Awake after 3 close frames (`PRESENCE_MIN_FACE`, 0.10 of frame width). |
 | Voice | `useSpeaker.ts`: every line in the bubble is also spoken via `POST /api/tts` (Piper, on this machine), and each check-in question is read aloud. A new line cuts off the old one, except follow-ups ("Thank you, room 214." → next step), which wait. Synthesis of the next line starts while the current one plays; the greeting is synthesised in advance. Voice follows the EN/DE switch; Apertus replies get the voice of the language they are written in. The mouth moves while the voice plays; the "listening" indicator ignores the robot's own voice. Speaker button in the top bar mutes it. If a voice file is missing, the robot just stays silent. |
 | Keyboard | `OnScreenKeyboard.tsx`: round button bottom right; EN QWERTY / DE QWERTZ with ä ö ü ß; Typed text goes the same way as speech. |
-| Languages | The robot answers in the language the guest speaks or types (guessed from the words); staff can switch EN/DE in settings. |
+| Languages | The robot answers in the language the guest speaks or types (guessed from the words; it switches after two turns in a row, or one clear turn); staff can switch EN/DE in settings. |
 | Debug | `/?debug` shows the hidden camera feed, face size and position, and which microphone is used. |
 
 ## Models added here
@@ -241,10 +271,10 @@ Not yet measured on real people; the threshold for night verification is still t
 
 ## API
 
-`POST /api/robot/command` (audio *or* text, context menu/chat) → action: start_checkin / question / greet / refuse / call_staff / decline / clarify / not_heard, plus transcript and trace.
-`POST /api/robot/hear` (base64 WAV) → text + trace (used for spoken answers).
+`POST /api/robot/command` (audio *or* text, lang, context menu/chat) → action: start_checkin / question / greet / refuse / call_staff / decline / clarify / not_heard / unavailable, plus transcript and trace.
+`POST /api/robot/hear` (base64 WAV, lang) → text + unavailable + trace (used for spoken answers).
 `POST /api/enroll/{session}/voice` (base64 WAV) → voice sample saved (403 without voice consent).
-`POST /api/verify/{session}/phrase` (lang) → a fresh sentence · `POST /api/verify/{session}/voice` (base64 WAV of it) → sentence read? voice matches? · `POST /api/verify/{session}/complete` → token if face (liveness) and voice passed · `POST /api/robot/ask` (token, text) → the stay agent's answer.
+`POST /api/verify/{session}/phrase` (lang) → a fresh sentence · `POST /api/verify/{session}/voice` (base64 WAV of it) → sentence read? voice matches? (reason `repeat` / `unavailable`: speech-to-text failed, no try used) · `POST /api/verify/{session}/complete` → token if face (liveness) and voice passed · `POST /api/robot/ask` (token, text) → the stay agent's answer.
 `POST /api/card/scan` → next: enroll / no_face / verify, session, consent, registered.
 `POST /api/enroll/{session}` (face), `POST /api/enroll/{session}/questions`, `POST /api/enroll/{session}/answer`.
 
@@ -255,9 +285,11 @@ answers, real night-staff call, audit log of guard flags.
 
 ## Models per agent
 
-At night on 5 Dec the shared gateway answered 70B in ~0.5 s and 8B in 2–5 s, while 8B transcribed speech better.
-Defaults: `LISTENER_MODEL` 8B (speech-to-text), `ROBOT_MODEL` 70B (router, checker, interviewer), `GUARD_MODEL`
-= `ROBOT_MODEL`, `STAY_MODEL` 70B. All switchable in `.env.local`; `APERTUS_TIMEOUT` (20 s) stops a hanging call.
+Defaults: `LISTENER_MODEL` 70B (speech-to-text; 8B as fallback after a timeout), `ROBOT_MODEL` 70B (router,
+checker, interviewer), `GUARD_MODEL` = `ROBOT_MODEL`, `STAY_MODEL` 70B. All switchable in `.env.local`.
+`APERTUS_TIMEOUT` (20 s) stops a hanging call; speech-to-text has its own, shorter `LISTENER_TIMEOUT` (6 s).
+The listener was 8B until 5 Dec morning: on the eval above 70B heard German far better (87–93 % vs 68–71 %) and
+stayed well under 1 s.
 The checker is skipped for the secret word (70B called "Sonnenblume" unclear; any word is a valid secret).
 
 ## Fixed after an independent code review (5 Dec)

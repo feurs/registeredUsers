@@ -12,6 +12,8 @@ const en = {
   clarify: "Sorry, I didn't get that. How can I help you?",
   // script 16.4
   didntHear: "I couldn't hear you clearly. Please try again.",
+  // speech-to-text failed on our side (Apertus): not the guest's fault
+  techRetry: 'Sorry, I had a technical problem. Please say that again.',
   // script 14, end of conversation
   decline: 'Thank you, and have a wonderful day!',
   // script 16.7 (mock: the real robot pages the staff)
@@ -150,6 +152,7 @@ const de: Text = {
   greet: 'Hallo! Wie kann ich helfen?',
   clarify: 'Entschuldigung, das habe ich nicht verstanden. Wie kann ich helfen?',
   didntHear: 'Ich habe Sie nicht gut verstanden. Bitte versuchen Sie es noch einmal.',
+  techRetry: 'Entschuldigung, ich hatte ein technisches Problem. Bitte sagen Sie das noch einmal.',
   decline: 'Vielen Dank und einen schönen Tag!',
   staff: 'Ich habe unser Rezeptionsteam benachrichtigt. Bitte warten Sie hier.',
   error: 'Der Dienst ist leider vorübergehend nicht verfügbar. Bitte wenden Sie sich an unser Rezeptionsteam.',
@@ -264,11 +267,16 @@ const GERMAN =
 const ENGLISH =
   /\b(the|is|and|you|your|to|of|please|room|we|are|at|for|with|on|it|a|an|until|from|when|what|how|where|would|like|yes|no|i|my|do|have)\b/gi
 
-/** Rough language guess for text the robot did not write itself (speech, Apertus replies). */
-export function guessLang(text: string, fallback: Lang): Lang {
+/** Which language has more matching words, and by how many (null on a tie). */
+export function langVote(text: string): { lang: Lang | null; margin: number } {
   const de = text.match(GERMAN)?.length ?? 0
   const en = text.match(ENGLISH)?.length ?? 0
-  return de > en ? 'de' : en > de ? 'en' : fallback
+  return { lang: de > en ? 'de' : en > de ? 'en' : null, margin: Math.abs(de - en) }
+}
+
+/** Rough language guess for text the robot did not write itself (speech, Apertus replies). */
+export function guessLang(text: string, fallback: Lang): Lang {
+  return langVote(text).lang ?? fallback
 }
 
 /** A greeting and nothing else ("Hello", "Good evening", "Grüezi"): the robot greets back. */
