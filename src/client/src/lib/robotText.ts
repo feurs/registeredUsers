@@ -32,9 +32,6 @@ const en = {
   // script 10 branch B / 16.2
   cardBad:
     "I'm sorry, I couldn't find an active guest record associated with this card. Please contact the reception staff for assistance.",
-  // script 16.3: checked in without a face template, nothing to verify against
-  registered:
-    "I'm sorry, the required verification method is not available for your guest profile. Please request assistance from our reception staff.",
   faceIntro: 'Please look straight at me and hold still for a moment.',
   faceNone: 'Please look at me.',
   faceFar: 'A bit closer, please.',
@@ -77,7 +74,6 @@ const en = {
   // script 2, branch B: the face is already saved, so verify, then reactivate
   // questions about the own stay: only after the guest is verified (card, face, voice)
   askCard: 'Yes, of course. Please hold your key card up to my camera.',
-  notCheckedIn: "You're not checked in yet. Let's do it now.",
   alreadyActive: "You're already checked in, and your card is active. If it doesn't open your door, just tell me.",
   verifyLook: 'Please look straight at me.',
   // script 4 (blind guest)
@@ -87,6 +83,9 @@ const en = {
   turnRight: 'Now slowly to the right.',
   lookBack: 'And back to me.',
   readAloud: 'For voice verification, please read the text on the screen aloud.',
+  // Voice check: a failed try gets a new sentence (type C hears it)
+  newSentence: "Let's try a new sentence. Please read it aloud.",
+  newSentenceC: "Let's try a new sentence. Say after me:",
   repeatAfter: 'For voice verification, please repeat after me:',
   readLabel: 'Please read aloud',
   verified: "Thanks, it's you.",
@@ -183,8 +182,6 @@ const de: Text = {
   cardOk: (room: string) => `Zimmer ${room}, danke.`,
   cardBad:
     'Zu dieser Karte habe ich leider keinen aktiven Gast gefunden. Bitte wenden Sie sich an unser Rezeptionsteam.',
-  registered:
-    'Die nötige Prüfung ist für Ihr Gastprofil leider nicht verfügbar. Bitte wenden Sie sich an unser Rezeptionsteam.',
   faceIntro: 'Bitte schauen Sie mich direkt an und halten Sie kurz still.',
   faceNone: 'Bitte schauen Sie mich an.',
   faceFar: 'Etwas näher, bitte.',
@@ -218,7 +215,6 @@ const de: Text = {
   done: 'Ihre Zimmerkarte wurde erfolgreich aktiviert. Sie können sie jetzt nehmen.',
   doneC: 'Ihre Zimmerkarte wurde erfolgreich aktiviert. Sie liegt im Fach unter dem Kartenleser.',
   askCard: 'Ja, gern. Bitte halten Sie Ihre Zimmerkarte vor meine Kamera.',
-  notCheckedIn: 'Sie sind noch nicht eingecheckt. Machen wir das jetzt.',
   alreadyActive: 'Sie sind schon eingecheckt, Ihre Karte ist aktiv. Falls sie die Tür nicht öffnet, sagen Sie es mir einfach.',
   verifyLook: 'Bitte schauen Sie mich direkt an.',
   verifyLookC: 'Bitte drehen Sie sich zu meiner Stimme und heben Sie den Kopf ein wenig.',
@@ -226,6 +222,8 @@ const de: Text = {
   turnRight: 'Jetzt langsam nach rechts.',
   lookBack: 'Und wieder zu mir.',
   readAloud: 'Für die Stimmprüfung lesen Sie bitte den Text auf dem Bildschirm laut vor.',
+  newSentence: 'Versuchen wir einen neuen Satz. Bitte lesen Sie ihn laut vor.',
+  newSentenceC: 'Versuchen wir einen neuen Satz. Sprechen Sie mir nach:',
   repeatAfter: 'Für die Stimmprüfung sprechen Sie mir bitte nach:',
   readLabel: 'Bitte laut vorlesen',
   verified: 'Danke, Sie sind es.',

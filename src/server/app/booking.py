@@ -1,7 +1,8 @@
 """Mock booking per guest (the real robot would ask the hotel's booking API).
 
-Made at reception / on the test page. After a guest is verified at the robot (card, face with
-liveness, voice), the stay agent answers questions from this booking, and only this one.
+Made at reception / on the test page. After the robot checked the guest's room card, the stay
+agent answers questions from this booking, and only this one. Phone and country are never given
+to it: they are the security questions (checkin.ASKED).
 """
 
 from datetime import date, datetime, timedelta

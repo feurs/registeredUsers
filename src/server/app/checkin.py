@@ -37,12 +37,16 @@ QUESTIONS = {
 MAX_ANSWER = 80
 # The booking field each question is checked against.
 FIELD = {"phone_last2": "phone", "country": "country", "party_size": "guests", "check_out": "check_out"}
+# Asked as security questions. Not party_size and check_out: a room card alone now unlocks questions
+# about the stay (/api/question/card), so a found card would give those answers away (5 Dec 2026).
+ASKED = ("phone_last2", "country")
 
 
 def available(booking: dict) -> list[str]:
     """Questions this booking can answer (older test guests may lack phone or country)."""
     out = []
-    for q, f in FIELD.items():
+    for q in ASKED:
+        f = FIELD[q]
         v = booking.get(f)
         if q == "phone_last2":
             v = len(re.sub(r"\D", "", str(v or ""))) >= 2
@@ -52,7 +56,7 @@ def available(booking: dict) -> list[str]:
 
 
 def pick(booking: dict, n: int = 2) -> list[str]:
-    """`n` random questions about this booking (an impostor cannot prepare for all four)."""
+    """`n` random questions about this booking, from ASKED."""
     qs = available(booking)
     return random.sample(qs, min(n, len(qs)))
 

@@ -1,0 +1,39 @@
+{
+  "_default": {
+    "details": {
+      "Air conditioning": "panel next to the door; press the snowflake for cooling, the sun for heating",
+      "TV": "remote on the bedside table; channel 1 is the hotel info channel",
+      "Safe": "in the wardrobe; close the door, enter your own 4-digit code and press LOCK",
+      "Minibar": "under the desk; drinks are charged at check-out",
+      "Extra pillows and towels": "in the wardrobe, top shelf"
+    }
+  },
+  "101": {
+    "wifi_password": "Basel-Linde-101",
+    "details": { "Floor": "ground floor, to the left of the lift", "View": "courtyard" }
+  },
+  "102": {
+    "wifi_password": "Basel-Eiche-102",
+    "details": { "Floor": "ground floor, to the left of the lift", "View": "courtyard" }
+  },
+  "214": {
+    "wifi_password": "Rhein-Fluss-214",
+    "details": { "Floor": "2nd floor, turn right from the lift", "View": "river Rhine" }
+  },
+  "215": {
+    "wifi_password": "Rhein-Bruecke-215",
+    "details": { "Floor": "2nd floor, turn right from the lift", "View": "river Rhine" }
+  },
+  "301": {
+    "wifi_password": "Muenster-Turm-301",
+    "details": { "Floor": "3rd floor, opposite the lift", "View": "old town and the Münster" }
+  },
+  "801": {
+    "wifi_password": "Dach-Terrasse-801",
+    "details": {
+      "Floor": "8th floor, top of the building, end of the corridor",
+      "View": "river Rhine and the old town",
+      "Balcony": "door next to the desk; please close it when the air conditioning is on"
+    }
+  }
+}

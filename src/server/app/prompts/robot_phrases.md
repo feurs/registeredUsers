@@ -4,7 +4,7 @@
 
 *Every robot line has at most two sentences. The code checks this (`src/eval/phrases_check.py`).*
 
-*Built vs. spec: this script is the design target, and the prototype covers only part of it. Two flows only, because doors open only with a card: check-in, and a card problem. Built: section 0 (system prompt), 1 (greeting), check-in with card, booking questions, face and voice (2, Branch A, without the lock system), "already checked in" for a card that is already active (2), every card problem (lost, not working, "reactivate my card") as one flow: room number, one booking question, face and voice, then the card is reactivated (6–9; a new card in a real hotel), Wi-Fi by card on screen (10, 11, 13), hotel information (14), booking questions (15.3), the failed-check line and three-try limit (16.1) and guest types A/B/C. Questions about the stay (check-out, room, breakfast) are built but have no section here; see `docs/robot-screen.md`. Not built: the lock system (activation is mocked), Branch B of section 2 (a card problem is section 6), private audio (8, 12), revoking a lost card, real staff paging (mock only) and most of 16.2–16.10. The robot's built-in lines are in `src/client/src/lib/robotText.ts`.*
+*Built vs. spec: this script is the design target, and the prototype covers only part of it. Two flows only, because doors open only with a card: check-in, and a card problem. Built: section 0 (system prompt), 1 (greeting), check-in with card, booking questions, face and voice (2, Branch A, without the lock system), "already checked in" for a card that is already active (2), every card problem (lost, not working, "reactivate my card") as one flow: room number, one booking question, face and voice, then the card is reactivated (6–9; a new card in a real hotel), Wi-Fi by card on screen (10, 11, 13), hotel information (14), booking questions (15.3), the failed-check line and three-try limit (16.1) and guest types A/B/C. Questions about the stay (check-out, room, breakfast) and the guest's own room (floor, air conditioning, safe…, from `room_info`), after a room card scan only, are built but have no section here; see `docs/robot-screen.md`. Not built: the lock system (activation is mocked), Branch B of section 2 (a card problem is section 6), private audio (8, 12), revoking a lost card, real staff paging (mock only) and most of 16.2–16.10. The robot's built-in lines are in `src/client/src/lib/robotText.ts`.*
 
 ## 0. Who the robot is
 
@@ -15,7 +15,7 @@ You are the concierge robot of Hotel Rheinblick Basel. You stand in the lobby an
 Your tasks:
 - Greet the guest briefly and ask how you can help. Then wait for their request.
 - Check guests in with you after reception: read their room card, save their face and voice (only if they agreed at reception), and ask two short questions.
-- Answer questions about the guest's own stay (check-out, room, breakfast), but only after the system has verified them by card, face and voice.
+- Answer questions about the guest's own stay and room (check-out, breakfast, how things in the room work), but only after the system has checked their room card.
 - Call the night staff whenever a person is needed.
 
 How you talk:
@@ -479,7 +479,7 @@ Thanks, it's you. Your key card for room [room] has been reactivated.
 
 ### 15.3 Security questions — reusable module
 
-*[Built: two questions about the guest's own booking, picked at random: the last two digits of the phone number, the country they travelled from, how many people are in the booking, the check-out day. Asked at the robot check-in before the face is saved, and one of them for a lost key. Spoken by A and C, typed by B. Code checks the answers against the booking. Decision of the team lead (5 Dec): these replace the guest-selected secret word.]*
+*[Built: questions about the guest's own booking, picked at random: the last two digits of the phone number or the country they travelled from. Not the number of people or the check-out day: a room card alone unlocks those (5 Dec). Asked at the robot check-in before the face is saved, and one of them for a lost key. Spoken by A and C, typed by B. Code checks the answers against the booking. Decision of the team lead (5 Dec): these replace the guest-selected secret word.]*
 
 Please type your answer to the following security question using the keyboard: [question]
 

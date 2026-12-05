@@ -144,7 +144,8 @@ VERIFY_GAP_FRAMES = int(os.environ.get("VERIFY_GAP_FRAMES", 4))
 MAX_AUDIO_B64 = 1_400_000
 
 # Wi-Fi (script sections 10-13): shown on the robot's screen after a valid room card of a checked-in
-# guest. Never spoken, never given to an Apertus agent. Demo values; set real ones in the environment.
+# guest. Never spoken, never given to an Apertus agent. Fallback for rooms without their own Wi-Fi
+# in room_info (rooms.py, data/rooms.json). Demo values; set real ones in the environment.
 WIFI_SSID = os.environ.get("WIFI_SSID", "Rheinblick-Guest")
 WIFI_PASSWORD = os.environ.get("WIFI_PASSWORD", "Rhein-Welle-2026")
 # Failed verifications per guest before the robot stops and asks them to wait for staff (script 16.1).
