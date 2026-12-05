@@ -1,8 +1,8 @@
 """Robot check-in and lost key: questions about the guest's own booking.
 
 Code picks the questions and checks the answers against the booking (booking.py); no model
-decides. The robot asks two of them at check-in, before any face is saved, and one after the
-room number when a key is lost. The answers are not stored: the booking already holds the facts.
+decides. The robot asks one at check-in (type B, or type A when the voice could not be
+recorded; nothing is saved before it fits), and one after the room number when a key is lost. The answers are not stored: the booking already holds the facts.
 Questions alone never open a door: face (and voice) still follow.
 """
 
@@ -86,10 +86,11 @@ _EN = {
     "verb": ["rests", "sings", "waits", "dances", "sleeps", "glows"],
     "place": ["bridge", "river", "garden", "tower", "harbour", "market"],
 }
+# German words that Apertus often misheard from Piper (5 Dec: Tiger, Eulen, hellen, singen) were replaced.
 _DE = {
-    "adj": ["grünen", "stillen", "goldenen", "kleinen", "silbernen", "fröhlichen", "müden", "hellen"],
-    "noun": ["Katzen", "Boote", "Laternen", "Eulen", "Züge", "Tiger", "Fahrräder", "Klaviere"],
-    "verb": ["warten", "singen", "tanzen", "schlafen", "leuchten", "ruhen"],
+    "adj": ["grünen", "stillen", "goldenen", "kleinen", "silbernen", "fröhlichen", "müden", "roten"],
+    "noun": ["Katzen", "Boote", "Laternen", "Pferde", "Züge", "Hunde", "Fahrräder", "Klaviere"],
+    "verb": ["warten", "spielen", "tanzen", "schlafen", "leuchten", "ruhen"],
     "place": ["Fluss", "Turm", "Hafen", "Markt", "Brunnen", "Bahnhof"],
 }
 
@@ -105,13 +106,54 @@ def read_phrase(lang: str) -> tuple[str, list[str]]:
     return text, [normalise(x) for x in (adj, noun, verb, place)]
 
 
-def phrase_matches(heard: str, key_words: list[str], need: int = 3) -> bool:
-    """At least `need` of the key words heard (speech-to-text may slip on one, so close spellings count)."""
+# Check-in sentences end with a common adverb (or a place in German): city names and German
+# sentences without an article were often misheard (Piper, 5 Dec: EN 28/28 with the adverb,
+# 7/12 with a city; DE 14/16 "am Hafen", 6/16 without the article).
+_ADVERBS = {"en": ["tonight", "today", "again", "slowly", "softly", "outside"],
+            "de": ["heute", "wieder", "langsam", "leise", "draussen", "abends"]}
+
+
+def short_phrase(lang: str, max_words: int) -> tuple[str, list[str]]:
+    """A check-in sentence of at most `max_words` words (6 or 5), and its four key words.
+    EN, 5 words: "The golden owl sings tonight."  DE, 6: "Die goldenen Eulen singen am Hafen."
+    DE, 5: "Die goldenen Eulen singen heute." """
+    w = _DE if lang == "de" else _EN
+    adj, noun, verb, place = (random.choice(w[k]) for k in ("adj", "noun", "verb", "place"))
+    if lang == "de" and max_words >= 6:
+        last, text = place, f"Die {adj} {noun} {verb} am {place}."
+    else:
+        last = random.choice(_ADVERBS["de" if lang == "de" else "en"])
+        text = f"{'Die' if lang == 'de' else 'The'} {adj} {noun} {verb} {last}."
+    return text, [normalise(x) for x in (adj, noun, verb, last)]
+
+
+def _heard_word(key: str, said: list[str], joined: str) -> bool:
+    """A close spelling of the key word, alone or inside a word the transcript joined
+    ("kleinzuege" holds "zuege", "klaviertanzen" holds "tanzen")."""
     import difflib
 
+    if any(difflib.SequenceMatcher(None, key, w).ratio() >= 0.75 for w in said):
+        return True
+    if len(key) < 5:  # short words fit inside too many others
+        return False
+    n = len(key)
+    return any(
+        difflib.SequenceMatcher(None, key, joined[i : i + m]).ratio() >= 0.85
+        for m in (n - 1, n, n + 1)
+        for i in range(max(0, len(joined) - m + 1))
+    )
+
+
+def phrase_hits(heard: str, key_words: list[str]) -> int:
+    """How many of the key words were heard (speech-to-text may slip, so close spellings count)."""
     said = normalise(heard).split()
-    hits = sum(any(difflib.SequenceMatcher(None, k, w).ratio() >= 0.75 for w in said) for k in key_words)
-    return hits >= need
+    joined = "".join(said)
+    return sum(_heard_word(k, said, joined) for k in key_words)
+
+
+def phrase_matches(heard: str, key_words: list[str], need: int = 3) -> bool:
+    """At least `need` of the key words heard."""
+    return phrase_hits(heard, key_words) >= need
 
 
 _ONES = {
@@ -297,17 +339,39 @@ def _phone_matches(text: str, last2: str) -> bool:
     return any(c[-2:].zfill(2) == last2 for c in nums)
 
 
+# Typed answers (type B): short forms count only when they are the whole answer, since in speech
+# "do", "so" or "in" are ordinary words. Country codes are ISO 3166 (the keys of _COUNTRIES).
+_TYPED_WEEKDAYS = {w: i for i, ws in enumerate(
+    [("mon", "mo"), ("tue", "tues", "di"), ("wed", "mi"), ("thu", "thur", "thurs", "do"),
+     ("fri", "fr"), ("sat", "sa"), ("sun", "so")]) for w in ws}
+_TYPED_WEEKDAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _typed_phone_matches(answer: str, phone_digits: str) -> bool:
+    """The guest typed more than the last two digits (or with a space): it must be the end of the
+    booked number. A leading 0 is the trunk prefix ("079 123 45 67" for "+41 79 123 45 67")."""
+    typed = re.sub(r"\D", "", answer).lstrip("0")
+    return len(typed) >= 2 and phone_digits.endswith(typed)
+
+
 def answer_matches(question_id: str, answer: str, booking: dict) -> bool:
     """Does the answer fit this booking? Loose about how it is said, strict about the fact."""
     value = booking.get(FIELD.get(question_id, ""), "")
-    if not value or not normalise(answer):
+    whole = normalise(answer)
+    if not value or not whole:
         return False
     if question_id == "phone_last2":
         digits = re.sub(r"\D", "", str(value))
+        if re.fullmatch(r"[\d\s+()./-]+", answer.strip()) and _typed_phone_matches(answer, digits):
+            return True
         return len(digits) >= 2 and _phone_matches(answer, digits[-2:])
     if question_id == "country":
         want = _countries(str(value)) or {normalise(str(value))}
-        return bool(want & _countries(answer)) or normalise(str(value)) == normalise(answer)
+        if whole in _COUNTRIES:  # "CH", "de"
+            return whole in want
+        return bool(want & _countries(answer)) or normalise(str(value)) == whole
+    if question_id == "check_out" and whole in _TYPED_WEEKDAYS:  # "Mon", "Mo."
+        answer = _TYPED_WEEKDAY_NAMES[_TYPED_WEEKDAYS[whole]]
     if question_id == "party_size":
         return _party_matches(answer, int(value))
     if question_id == "check_out":

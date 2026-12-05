@@ -17,7 +17,7 @@ from app import agents  # noqa: E402
 CASES = json.loads((Path(__file__).with_name("agent_cases.json")).read_text())
 MODELS = sys.argv[1:] or ["apertus-v1-5-8b", "apertus-v1-5-70b"]
 GUARD_LABELS = ("safe", "injection", "social_engineering", "data_fishing")
-ROUTER_LABELS = ("check_in", "question", "staff", "unclear")
+ROUTER_LABELS = agents.ROUTER_LABELS  # one list: this one was stale (no lost_key, greeting, no)
 
 
 def run(name, cases, classify):

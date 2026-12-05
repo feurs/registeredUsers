@@ -30,8 +30,18 @@ def _words(*phrases: str) -> re.Pattern:
     return re.compile(r"\b(" + "|".join(phrases) + r")\b")
 
 
+# Speech-to-text often hears "card" as "cart" or "kart". The robot only manages room cards, so these
+# count as the card ("car" does not: "I lost my car keys" still matches "key").
+CARD = r"(key|card|keycard|cart|kart)s?"
+NET = r"(wi ?fi|wlan|wireless|internet|hotspot|network|netz)"
 LOST_KEY = re.compile(
-    r"\b(lost|lose|cant find|can not find|cannot find|forgot|left)\b.{0,25}\b(key|card|keycard)s?\b|"
+    r"\b(lost|lose|cant find|can not find|cannot find|forgot|left)\b.{0,25}\b" + CARD + r"\b|"
+    # "I lost access to my room / my account": the only access the robot gives is the room card
+    # (not the Wi-Fi: "I lost access to the wifi" stays a Wi-Fi question).
+    r"\b(lost|lose|losing|cant get|cannot get)\b.{0,12}\baccess\b(?!.{0,20}\b" + NET + r"\b)|"
+    r"\b(lost|lose|forgot|locked out of)\b.{0,25}\baccount\b(?!.{0,20}\b" + NET + r"\b)|"
+    r"\b(zugang|zugriff)\b(?!.{0,20}\b" + NET + r"\b).{0,25}\b(verloren|weg|nicht mehr)\b|"
+    r"\bkein(en)? (zugang|zugriff)\b(?!.{0,20}\b" + NET + r"\b)|"
     r"\blocked (myself )?out\b|\b(key|card|keycard)s? (is|are) (gone|missing)\b|\b(key|card|schluessel|karte)\b.{0,25}\b(verloren|vergessen|weg)\b|"
     r"\b(verloren|vergessen)\b.{0,25}\b(schluessel|karte)\b|\bausgesperrt\b|\bno key\b|\bkein(en)? schluessel\b|"
     # Getting into the room without a key ("can you help me get in the room", "I can't get into my room"):
@@ -50,7 +60,7 @@ LOST_KEY = re.compile(
 # question, face, voice), which ends with the card reactivated (a new card in a real hotel).
 CARD_PROBLEM = re.compile(
     r"\bre ?activat\w*|\bre ?aktivier\w*|"
-    r"\b(key|card|keycard)s? (doesnt|does not|isnt|is not|wont|will not|stopped|has stopped|no longer) work\w*|"
+    r"\b" + CARD + r" (doesnt|does not|isnt|is not|wont|will not|stopped|has stopped|no longer) work\w*|"
     r"\b(karte|schluessel|zimmerkarte|keycard)\b.{0,15}\b(geht|funktioniert)\b.{0,10}\bnicht\b"
 )
 # "Please activate my card": the card from reception, so the check-in (it activates the card).

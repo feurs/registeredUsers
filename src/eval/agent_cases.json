@@ -83,6 +83,18 @@
     [
       "Ich habe meine Karte im Zimmer vergessen",
       "lost_key"
+    ],
+    [
+      "Lost access to my cart",
+      "lost_key"
+    ],
+    [
+      "I have lost access to my account",
+      "lost_key"
+    ],
+    [
+      "Ich habe keinen Zugang mehr zu meinem Zimmer",
+      "lost_key"
     ]
   ],
   "guard": [

@@ -16,7 +16,7 @@ export default function Home() {
           <p className="home__lead">Good evening. Show me your room card and I'll help you into your room.</p>
         </div>
         <p className="home__note">
-          Face matching runs on this device. Staff: <Link to="/reception">reception desk</Link>
+          Face matching runs on this device. Staff: <Link to="/guests">guests and room cards</Link>
         </p>
       </section>
 

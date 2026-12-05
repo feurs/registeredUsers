@@ -12,12 +12,14 @@ challenge plus a face check against that template -> room unlocked.
 """
 
 import base64
+import logging
 import random
 import re
 import secrets
 import time
 from datetime import datetime, timezone
 
+import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
@@ -28,12 +30,16 @@ from . import agents, apertus, booking, cards, checkin, config, database, prompt
 from .face import SFACE_THRESHOLD, FaceEngine, FaceScan, cosine, decode_data_url
 from .guests import EnrollSession, Guest, GuestStore, SessionStore, VerifySession
 from . import commands
-from .voice import VoiceEngine, VoiceError, similarity
+from .voice import MIN_VOICED_S, VoiceEngine, VoiceError, similarity
 
 # Base64 inflates by 4/3; the data URL prefix is small.
 MAX_DATA_URL = config.MAX_IMAGE_BYTES * 4 // 3 + 100
 IMAGE_URL = re.compile(r"^data:image/(jpeg|png|webp);base64,")
 ROOM = r"^[A-Za-z0-9-]{1,10}$"
+
+log = logging.getLogger("uvicorn.error")  # shown in the uvicorn console
+for _name, _what in config.missing_models().items():
+    log.warning("Model missing: models/%s (%s). Run: bash src/scripts/download_models.sh", _name, _what)
 
 app = FastAPI(title="Apertus Identity Check API")
 app.include_router(tts.router)  # /api/tts, /tts test page
@@ -188,6 +194,7 @@ def health():
     return {"ok": True, "face": face.info(), "apertus": apertus.configured(), "models": config.APERTUS_MODELS, "listener": config.LISTENER_MODEL, "storage": STORAGE, "voice": voices.info(),
             "speech_detector": agents.speech_detector.info(),
             "lip_model": {"model": config.LIP_MODEL.name, "available": config.LIP_MODEL.exists()},
+            "missing_models": config.missing_models(),  # file -> what stops working; download_models.sh
             "prompt": {"file": "app/prompts/robot_phrases.md", "identity_chars": len(prompts.identity())}}
 
 
@@ -197,7 +204,8 @@ def health():
 @app.post("/api/reception/guests")
 def issue_card(body: IssueIn):
     stay = booking.make(body.nights, body.room_type, body.breakfast, phone=body.phone, country=body.country, guests=body.guests)
-    guest = guests.add(cards.new_card(body.room), body.name, body.consent_face, body.consent_voice, body.profile, stay)
+    voice = body.consent_voice and body.profile != "B"  # type B does not speak: no voice template
+    guest = guests.add(cards.new_card(body.room), body.name, body.consent_face, voice, body.profile, stay)
     return guest_json(guest, with_qr=True)
 
 
@@ -235,7 +243,8 @@ def scan_card(body: ImageIn):
         "found": True,
         "valid": True,
         "room": card.room,
-        "consent": {"face": guest.consent_face, "voice": guest.consent_voice},
+        # voice: what the robot can record now (consent, and the voice model is installed)
+        "consent": {"face": guest.consent_face, "voice": voice_on(guest)},
         "profile": guest.profile,  # the robot switches to text (B) or voice-only (C) mode
         # Already did the robot check-in (face and/or questions).
         "registered": guest.enrolled or guest.secret_hash is not None or bool(guest.answers),
@@ -275,10 +284,14 @@ def failed_checks(user_id: str) -> int:
 
 
 def count_failure(session: VerifySession | EnrollSession) -> None:
-    """One failure per session, however it failed (face, liveness, voice, booking answers)."""
+    """One failure per session, however it failed (face, liveness, voice, booking answers).
+    A lost-card check that never matched a guest counts towards the lookup throttle instead."""
     if session.fail_counted:
         return
     session.fail_counted = True
+    if not session.user_id:
+        _lost_failures.append(time.monotonic())
+        return
     _verify_fails.setdefault(session.user_id, []).append(time.monotonic())
 
 
@@ -302,28 +315,50 @@ def wifi(body: ImageIn):
     return {"found": True, "valid": True, "profile": guest.profile, "ssid": config.WIFI_SSID, "password": config.WIFI_PASSWORD}
 
 
-# ---------- robot step 2a, first visit: save the face ----------
+# ---------- robot step 2a, first visit: the face with liveness (held until /complete) ----------
 
 
-@app.post("/api/enroll/{session_id}")
-def enroll(session_id: str, body: ImageIn):
-    session = sessions.get(session_id)
-    if not isinstance(session, EnrollSession) or session.used:
-        raise HTTPException(404, "This step has expired. Scan your card again.")
-    if not session.knowledge_ok:
-        raise HTTPException(403, "Please answer the questions about your booking first.")
-    if not (g := guests.get(session.user_id)) or not g.consent_face:
-        raise HTTPException(403, "No consent for face registration. Please see reception.")
-    s = scan(body.image)
-    if not s.found:
-        raise HTTPException(400, "No face found. Look straight at the camera and try again.")
-    if s.faces > 1:
-        raise HTTPException(400, f"{s.faces} faces in view. Only the card holder should be in the picture.")
-    guest = guests.enroll(session.user_id, s.feature)
+@app.post("/api/enroll/{session_id}/frame")
+def enroll_frame(session_id: str, body: ImageIn):
+    """Check-in face, streamed like /api/verify/{id}/frame: the same head-turn challenge (straight,
+    left/right in random order, straight). No template exists yet, so every frame is compared with
+    the challenge's first straight-ahead frame with exactly one face: a photo or screen cannot turn,
+    and another face does not match. The template is the mean of the matching straight-ahead frames,
+    held in the session until /complete. A failed challenge starts again on the next frame, up to
+    ENROLL_FACE_TRIES; the last failure counts towards the guest's failed checks."""
+    session = enroll_session(session_id)
+    guest = guests.get(session.user_id)
     if not guest:
         raise HTTPException(410, "This card was checked out. Please see reception.")
-    session.used = True
-    return {"room": guest.card.room, "enrolled_at": guest.enrolled_at}
+    if not guest.consent_face:
+        raise HTTPException(403, "No consent for face registration. Please see reception.")
+    live = session.live
+    if session.face is not None and live:
+        return {"frame": None, "status": live.status(), "attempts_left": config.ENROLL_FACE_TRIES - session.live_attempts}
+    if live is None or (live.finished and live.final.get("state") == "rejected"):
+        if session.live_attempts >= config.ENROLL_FACE_TRIES:
+            return {"frame": None, "status": live.status(), "attempts_left": 0}
+        timeout = config.ENROLL_FACE_TIMEOUT_C if guest.profile == "C" else config.VERIFY_TIMEOUT
+        live = session.live = VerifySession(session.user_id, session.room, timeout=timeout)
+        session.live_attempts += 1
+        session.live_ref, session.live_feats = None, []
+
+    s = scan(body.image)
+    if session.live_ref is None and s.found and s.faces == 1 and s.yaw is not None and abs(s.yaw) <= config.YAW_FIRST:
+        session.live_ref = s.feature
+    similarity = round(cosine(session.live_ref, s.feature), 3) if s.found and session.live_ref is not None else None
+    pose, status = live.record(s.yaw, similarity, s.faces)
+    match = similarity is not None and similarity >= SFACE_THRESHOLD
+    if pose == "straight" and match and s.faces == 1 and status["state"] != "rejected":
+        session.live_feats.append(s.feature)
+    left = config.ENROLL_FACE_TRIES - session.live_attempts
+    if status["state"] == "accepted" and session.face is None:
+        mean = np.mean(np.stack(session.live_feats), axis=0)
+        session.face = (mean / (np.linalg.norm(mean) + 1e-9)).astype(np.float32)
+    elif status["state"] == "rejected" and left == 0:
+        count_failure(session)  # counts toward the three tries (script 16.1)
+    frame = {"face": s.found, "faces": s.faces, "similarity": similarity, "match": match, "yaw": s.yaw, "pose": pose, "ms": s.ms}
+    return {"frame": frame, "status": status, "attempts_left": left}
 
 
 # ---------- robot step 2b, later visits: liveness challenge + face check ----------
@@ -335,19 +370,51 @@ def verify_frame(session_id: str, body: ImageIn):
     if not isinstance(session, VerifySession):
         raise HTTPException(404, "This check has expired. Scan your card again.")
     if session.finished:
-        return {"frame": None, "status": session.status()}
-    guest = guests.get(session.user_id)
-    if not guest or not guest.enrolled:
-        raise HTTPException(410, "This card was checked out. Please see reception.")
+        return {"frame": None, "status": session.status()} | lost_next(session)
 
     s = scan(body.image)
-    similarity = round(cosine(guest.feature, s.feature), 3) if s.found else None
+    if session.candidates is not None and not session.user_id:
+        pick_by_face(session, s)
+    guest = guests.get(session.user_id) if session.user_id else None
+    if session.user_id and (not guest or not guest.enrolled):
+        raise HTTPException(410, "This card was checked out. Please see reception.")
+    # Lost card before a face matched: no similarity yet, so the challenge cannot start.
+    similarity = round(cosine(guest.feature, s.feature), 3) if guest and s.found else None
     match = similarity is not None and similarity >= SFACE_THRESHOLD
     pose, status = session.record(s.yaw, similarity, s.faces)
     if status["state"] == "rejected":
         count_failure(session)
     frame = {"face": s.found, "faces": s.faces, "similarity": similarity, "match": match, "yaw": s.yaw, "pose": pose, "ms": s.ms}
-    return {"frame": frame, "status": status}
+    return {"frame": frame, "status": status} | lost_next(session)
+
+
+def pick_by_face(session: VerifySession, s) -> None:
+    """Lost card: the first straight-ahead frame with exactly one face that matches a guest of the
+    room picks that guest (the best match). Every later frame is compared with this guest only."""
+    if not (s.found and s.faces == 1 and s.yaw is not None and abs(s.yaw) <= config.YAW_FIRST):
+        return
+    scored = [(cosine(g.feature, s.feature), g) for uid in session.candidates if (g := guests.get(uid)) and g.enrolled]
+    if not scored:
+        return
+    sim, g = max(scored, key=lambda x: x[0])
+    if sim < SFACE_THRESHOLD:
+        return
+    session.user_id, session.room = g.card.user_id, g.card.room
+    session.voice_needed = g.voice is not None and g.profile != "B"
+    session.question_needed = not session.voice_needed  # type B, or no voice template
+    if failed_checks(g.card.user_id) >= config.VERIFY_MAX_FAILS:
+        # Three failed checks for this guest: no more automated tries (script 16.1).
+        session.final = session.status() | {"state": "rejected", "liveness": False, "reason": "Too many failed checks."}
+
+
+def lost_next(session: VerifySession) -> dict:
+    """Lost card, once the face is accepted: what comes next for this guest. Nothing before that,
+    so the reply never tells whether the room has a guest."""
+    if session.candidates is None or session.status().get("state") != "accepted":
+        return {}
+    guest = guests.get(session.user_id)
+    return {"guest": {"profile": guest.profile if guest else "A", "voice_needed": session.voice_needed,
+                      "question_needed": session.question_needed}}
 
 
 # ---------- robot screen: presence and conversation ----------
@@ -457,7 +524,7 @@ def robot_hear(body: HearIn):
     return {"text": text, "unavailable": trace.result == agents.UNAVAILABLE, "trace": [trace.json()]}
 
 
-# ---------- robot check-in: two questions about the booking (after the card, before the face) ----------
+# ---------- robot check-in, after the face: one booking question (B; A when the voice failed) ----------
 
 
 def enroll_session(session_id: str) -> EnrollSession:
@@ -469,15 +536,15 @@ def enroll_session(session_id: str) -> EnrollSession:
 
 @app.post("/api/enroll/{session_id}/questions")
 def enroll_questions(session_id: str, body: LangIn):
-    """Code picks two questions about this guest's booking (once per session), fixed text EN/DE.
-    A booking without phone, country or guests gets fewer; none at all: nothing to ask."""
+    """Code picks CHECKIN_QUESTIONS questions about this guest's booking (once per session),
+    fixed text EN/DE. A booking with nothing to ask about: no question, the check counts as passed."""
     session = enroll_session(session_id)
     guest = guests.get(session.user_id)
     if not guest:
         raise HTTPException(410, "This card was checked out. Please see reception.")
     if not session.questions:
-        session.questions = checkin.pick(guest.booking)
-        session.knowledge_ok = not session.questions
+        session.questions = checkin.pick(guest.booking, config.CHECKIN_QUESTIONS)
+        session.question_ok = not session.questions
     return {
         "questions": [{"id": q, "text": checkin.QUESTIONS[q][body.lang]} for q in session.questions],
         "trace": [{"agent": "code: booking questions", "result": ", ".join(session.questions) or "none", "ms": 0, "fallback": False}],
@@ -508,34 +575,105 @@ def enroll_answer(session_id: str, body: AnswerIn):
         count_failure(session)  # counts toward the three tries (script 16.1)
         sessions.remove(session.id)
         return {"status": "ok", "saved": False, "done": True, "verified": False, "trace": trace}
-    session.knowledge_ok = True
-    if not guest.consent_face:
-        guests.save_answer(session.user_id, "booking_check", "ok")  # registered without a face
+    session.question_ok = True
     return {"status": "ok", "saved": True, "done": True, "verified": True, "trace": trace}
+
+
+def voice_on(guest: Guest) -> bool:
+    """Can the check-in record this guest's voice? Consent, not type B, and the voice model is
+    installed (without it the voice step is skipped: A and C answer a booking question instead)."""
+    return guest.consent_voice and guest.profile != "B" and voices.available
+
+
+def voice_guest(session: EnrollSession) -> Guest:
+    """The guest of a check-in session, if their voice may be recorded (see voice_on)."""
+    guest = guests.get(session.user_id)
+    if not guest:
+        raise HTTPException(410, "This card was checked out. Please see reception.")
+    if not voice_on(guest):
+        raise HTTPException(403, "No consent for voice registration. Please see reception.")
+    return guest
+
+
+@app.post("/api/enroll/{session_id}/phrase")
+def enroll_phrase(session_id: str, body: LangIn):
+    """The check-in sentence for the voice template: at most 6 words for A (read on screen),
+    5 for C (repeated after the robot). It gives the guest something to say; at check-in the
+    words are not checked (verification checks a fresh sentence)."""
+    session = enroll_session(session_id)
+    guest = voice_guest(session)
+    words = config.ENROLL_PHRASE_WORDS.get(guest.profile, 6)
+    text, session.voice_words = checkin.short_phrase(body.lang, words)
+    session.voice_lang = body.lang
+    return {"text": text}
 
 
 @app.post("/api/enroll/{session_id}/voice")
 def enroll_voice(session_id: str, body: HearIn):
-    """A voice sample from the robot check-in (the guest reads a sentence, or answers a question).
-    Only the speaker embedding is kept, averaged over the samples; the audio is dropped."""
+    """A voice sample from the robot check-in (the guest says the check-in sentence). Local only,
+    no Apertus call: the speech detector drops noise (no try used, capped), then the speaker
+    embedding needs ENROLL_MIN_VOICE_S of voice. The words are not checked here: verification
+    later checks a fresh sentence and the voice (verify_voice). Only the embedding is held in the
+    session (saved by /complete); the audio is dropped."""
+    session = enroll_session(session_id)
+    voice_guest(session)
+    if len(session.voices) >= 2:
+        raise HTTPException(409, "Voice already recorded for this check-in.")
+    if session.voice_tries >= config.ENROLL_VOICE_TRIES:
+        return {"saved": False, "reason": "no_tries", "tries_left": 0}
+    raw = wav_b64(body.audio)
+    trace = []
+    detector = agents.speech_detector
+    if detector.available:
+        try:
+            speech, ms = detector.speech_ms(raw)
+        except VoiceError:
+            speech, ms = 0, 0
+        trace.append({"agent": "speech detector (Silero VAD)", "result": f"{speech} ms of voice", "ms": ms, "fallback": False})
+        if speech < config.VAD_MIN_SPEECH_MS and session.voice_repeats < 3:
+            session.voice_repeats += 1
+            return {"saved": False, "reason": "repeat", "tries_left": config.ENROLL_VOICE_TRIES - session.voice_tries, "trace": trace}
+    session.voice_tries += 1
+    left = config.ENROLL_VOICE_TRIES - session.voice_tries
+    try:
+        vp = voices.embed(raw, config.ENROLL_MIN_VOICE_S)
+    except VoiceError as e:
+        reason = "too_short" if "voice;" in str(e) else "bad_audio"
+        trace.append({"agent": "voice (WeSpeaker)", "result": reason, "ms": 0, "fallback": False})
+        return {"saved": False, "reason": reason, "detail": str(e), "tries_left": left, "trace": trace}
+    session.voices.append(vp.embedding)
+    trace.append({"agent": "voice (WeSpeaker)", "result": f"{vp.seconds:.1f} s voice", "ms": vp.ms, "fallback": False})
+    return {"saved": True, "seconds": vp.seconds, "samples": len(session.voices), "trace": trace}
+
+
+@app.post("/api/enroll/{session_id}/complete")
+def enroll_complete(session_id: str):
+    """Code decides whether the check-in passed, by profile, and only then saves face and voice:
+      A: face + (voice or booking question)   B: face + booking question
+      C: face + voice (booking question only without voice consent)
+    The face is needed only with face consent. The card counts as activated after this."""
     session = enroll_session(session_id)
     guest = guests.get(session.user_id)
     if not guest:
         raise HTTPException(410, "This card was checked out. Please see reception.")
-    if not guest.consent_voice:
-        raise HTTPException(403, "No consent for voice registration. Please see reception.")
-    if not session.knowledge_ok:
-        raise HTTPException(403, "Please answer the questions about your booking first.")
-    if session.voice_samples >= 2:
-        raise HTTPException(409, "Voice already recorded for this check-in.")
-    try:
-        vp = voices.embed(wav_b64(body.audio))
-    except VoiceError as e:
-        return {"saved": False, "reason": "too_short" if "voice;" in str(e) else "bad_audio", "detail": str(e)}
-    guest = guests.add_voice(session.user_id, vp.embedding)
-    session.voice_samples += 1
-    trace = {"agent": "voice (WeSpeaker)", "result": f"{vp.seconds:.1f} s voice", "ms": vp.ms, "fallback": False}
-    return {"saved": True, "seconds": vp.seconds, "samples": guest.voice_samples, "trace": [trace]}
+    face_ok = session.face is not None or not guest.consent_face
+    voice_ok = bool(session.voices)
+    if guest.profile == "B":
+        second_ok = session.question_ok
+    elif guest.profile == "C" and voice_on(guest):
+        second_ok = voice_ok
+    else:
+        second_ok = voice_ok or session.question_ok
+    if not (face_ok and second_ok):
+        return {"done": False, "face": face_ok, "second": second_ok}
+    if session.face is not None:
+        guests.enroll(session.user_id, session.face)
+    else:
+        guests.save_answer(session.user_id, "booking_check", "ok")  # registered without a face
+    for v in session.voices:
+        guests.add_voice(session.user_id, v)
+    sessions.remove(session.id)
+    return {"done": True, "room": session.room, "face": session.face is not None, "voice": voice_ok}
 
 
 # ---------- questions about the stay: only for a verified guest ----------
@@ -580,9 +718,14 @@ def verify_session(session_id: str) -> VerifySession:
 
 @app.post("/api/verify/{session_id}/phrase")
 def verify_phrase(session_id: str, body: LangIn):
-    """A fresh sentence for the guest to read aloud (shown on screen; spoken for blind guests)."""
+    """A fresh sentence for the guest to read aloud (shown on screen; spoken for blind guests).
+    Type C hears it once and repeats it from memory: the short check-in sentence (5 words), not 7."""
     session = verify_session(session_id)
-    text, session.voice_words = checkin.read_phrase(body.lang)
+    guest = guests.get(session.user_id)
+    if guest and guest.profile == "C":
+        text, session.voice_words = checkin.short_phrase(body.lang, config.ENROLL_PHRASE_WORDS["C"])
+    else:
+        text, session.voice_words = checkin.read_phrase(body.lang)
     session.voice_lang = body.lang
     return {"text": text}
 
@@ -615,19 +758,36 @@ def verify_voice(session_id: str, body: HearIn):
         session.voice_repeats += 1
         return {"needed": True, "match": False, "reason": "repeat", "tries_left": 3 - session.voice_tries,
                 "trace": [t_heard.json()]}
+    # Half a sentence (the guest paused and the microphone ended the clip): "please say it again",
+    # no try used, capped like noise. Fewer words than the sentence's key words cannot hold enough of them.
+    hits = checkin.phrase_hits(heard, session.voice_words)
+    phrase_ok = hits >= 3
+    words = f"{hits} of {len(session.voice_words)} key words"
+    if not phrase_ok and len(checkin.normalise(heard).split()) < len(session.voice_words) and session.voice_repeats < 3:
+        session.voice_repeats += 1
+        return {"needed": True, "match": False, "reason": "incomplete", "tries_left": 3 - session.voice_tries,
+                "trace": [t_heard.json(), {"agent": "code: sentence read", "result": f"incomplete, {words}", "ms": 0, "fallback": False}]}
+    # Type C's sentence is short (5 words, about 1.2-1.9 s of voice): the check-in minimum, not 1.5 s.
+    min_s = config.ENROLL_MIN_VOICE_S if guest.profile == "C" else MIN_VOICED_S
+    try:
+        vp = voices.embed(raw, min_s)
+    except VoiceError:
+        # Too little voice (cut off, too quiet): "please repeat", no try used, capped like noise.
+        if session.voice_repeats < 3:
+            session.voice_repeats += 1
+            return {"needed": True, "match": False, "reason": "repeat", "tries_left": 3 - session.voice_tries,
+                    "trace": [t_heard.json()]}
+        vp = None
     session.voice_tries += 1
     left = 3 - session.voice_tries
-    try:
-        vp = voices.embed(raw)
-    except VoiceError:
-        return {"needed": True, "match": False, "reason": "too_short", "tries_left": left}
-    phrase_ok = checkin.phrase_matches(heard, session.voice_words)
+    if vp is None:
+        return {"needed": True, "match": False, "reason": "too_short", "tries_left": left, "trace": [t_heard.json()]}
     sim = round(similarity(guest.voice, vp.embedding), 3)
     session.voice_similarity = sim
     session.voice_ok = session.voice_ok or (phrase_ok and sim >= config.VOICE_THRESHOLD)
     trace = [
         t_heard.json(),
-        {"agent": "code: sentence read", "result": "match" if phrase_ok else "wrong", "ms": 0, "fallback": False},
+        {"agent": "code: sentence read", "result": f"{'match' if phrase_ok else 'wrong'}, {words}", "ms": 0, "fallback": False},
         {"agent": "voice check (WeSpeaker)", "result": f"similarity {sim}", "ms": vp.ms, "fallback": False},
     ]
     reason = None if session.voice_ok else ("wrong_sentence" if not phrase_ok else "voice")
@@ -637,11 +797,13 @@ def verify_voice(session_id: str, body: HearIn):
 @app.post("/api/verify/{session_id}/complete")
 def verify_complete(session_id: str):
     """Code decides: face accepted (match + liveness) and, if the guest has a voice template, the
-    voice matched. Then a short-lived token lets the stay agent answer this guest's questions."""
+    voice matched (lost card without one: the booking question fitted). Then a short-lived token
+    lets the stay agent answer this guest's questions, or the spare key be issued."""
     session = verify_session(session_id)
     face_ok = session.status().get("state") == "accepted"
     voice_ok = session.voice_ok or not session.voice_needed
-    if not (face_ok and voice_ok) or session.granted:
+    question_ok = session.question_ok or not session.question_needed  # lost card without a voice template
+    if not (face_ok and voice_ok and question_ok) or session.granted:
         if not session.granted:
             count_failure(session)
         return {"verified": False, "face": face_ok, "voice": voice_ok}
@@ -675,12 +837,11 @@ def robot_ask(body: AskIn):
 
 
 class LostIn(BaseModel):
-    """The room number (step 1), or the answer to one booking question (step 2): said or typed."""
+    """Lost card: the room number, or the answer to the booking question: said or typed."""
 
     audio: str | None = Field(default=None, min_length=100, max_length=config.MAX_AUDIO_B64)
     text: str | None = Field(default=None, min_length=1, max_length=200)
     lang: Lang = "en"
-    lost: str | None = Field(default=None, max_length=64)  # step 2: the id from step 1
 
 
 class KeyIn(BaseModel):
@@ -688,8 +849,6 @@ class KeyIn(BaseModel):
 
 
 _lost_failures: list[float] = []  # timestamps of failed lookups (all guests), against guessing
-_lost: dict[str, dict] = {}  # step 1 -> step 2: the room's guests and the question asked
-LOST_TTL = 300
 
 
 def _heard(body: LostIn, listener) -> tuple[list[str], list[dict]]:
@@ -718,79 +877,61 @@ def _too_many() -> bool:
 
 @app.post("/api/lost/identify")
 def lost_identify(body: LostIn):
-    """Lost key, step 1: the room number. The robot then asks one question about the booking,
-    whether or not the room has a guest, so the reply never tells if a room is occupied."""
+    """Lost card, step 1: the room number (said or typed). Then the face with liveness, compared only
+    with the checked-in guests of that room; the matching face picks the guest (verify_frame). No
+    booking question here: the person is identified by face and voice. A face check starts whatever
+    the room, so the reply never tells whether a room is occupied."""
     if _too_many():
-        return {"found": False, "reason": "too_many"}
+        return {"next": None, "reason": "too_many"}
     texts, trace = _heard(body, agents.transcribe_room)
     if not texts:
-        return {"found": False, "reason": _not_heard(trace), "text": "", "trace": trace}
+        return {"next": None, "reason": _not_heard(trace), "text": "", "trace": trace}
     rooms = {r for t in texts for r in checkin.room_candidates(t)}
     if not rooms:
-        return {"found": False, "reason": "no_room", "text": texts[-1], "trace": trace}
-    found = {g.card.user_id: g for r in rooms for g in guests.in_room(r)}
-    # A question every guest of the room can answer; the check-out date is in every booking.
-    common = set(checkin.QUESTIONS)
-    for g in found.values():
-        common &= set(checkin.available(g.booking))
-    question = random.choice(sorted(common or {"check_out"}))
-    now = time.monotonic()
-    for k in [k for k, v in _lost.items() if now - v["at"] > LOST_TTL]:
-        del _lost[k]
-    lost_id = secrets.token_urlsafe(16)
-    _lost[lost_id] = {"at": now, "guests": list(found), "question": question}
-    trace.append({"agent": "code: room number", "result": f"asked {question}", "ms": 0, "fallback": False})
-    return {
-        "found": False,
-        "next": "question",
-        "lost": lost_id,
-        "question": {"id": question, "text": checkin.QUESTIONS[question][body.lang]},
-        "text": texts[-1],
-        "trace": trace,
-    }
+        return {"next": None, "reason": "no_room", "text": texts[-1], "trace": trace}
+    candidates = [g.card.user_id for r in sorted(rooms) for g in guests.in_room(r) if g.enrolled]
+    session = sessions.add(VerifySession("", "", candidates=candidates))
+    trace.append({"agent": "code: room number", "result": "face check", "ms": 0, "fallback": False})
+    return {"next": "verify", "session": session.id, "text": texts[-1], "trace": trace}
 
 
-@app.post("/api/lost/answer")
-def lost_answer(body: LostIn):
-    """Lost key, step 2: the answer must fit the booking of exactly one guest of that room.
-    1:1 from here: face and voice are compared with this guest's templates only. "Not found"
-    does not say whether the room or the answer was wrong."""
-    entry = _lost.pop(body.lost or "", None)
-    if not entry or time.monotonic() - entry["at"] > LOST_TTL:
-        return {"found": False, "reason": "expired"}
-    if _too_many():
-        return {"found": False, "reason": "too_many"}
+@app.post("/api/verify/{session_id}/question")
+def verify_question(session_id: str, body: LangIn):
+    """Lost card, after the face: one booking question for a guest without a voice template
+    (type B always, who cannot speak). Code picks it from this guest's booking."""
+    session = verify_session(session_id)
+    if not session.question_needed or session.status().get("state") != "accepted":
+        raise HTTPException(409, "No question for this check.")
+    guest = guests.get(session.user_id)
+    if not guest:
+        raise HTTPException(410, "This card was checked out. Please see reception.")
+    if not session.question:
+        picked = checkin.pick(guest.booking, 1)
+        if not picked:
+            return {"question": None}  # nothing in the booking to ask about: reception
+        session.question = picked[0]
+    return {"question": {"id": session.question, "text": checkin.QUESTIONS[session.question][body.lang]}}
+
+
+@app.post("/api/verify/{session_id}/answer")
+def verify_answer(session_id: str, body: LostIn):
+    """The answer (typed by type B, or said) must fit this guest's booking. One try: a wrong answer
+    fails the check. Nothing heard keeps the question open."""
+    session = verify_session(session_id)
+    if not session.question or session.question_answered:
+        raise HTTPException(409, "Ask for the question first (/question).")
+    guest = guests.get(session.user_id)
+    if not guest:
+        raise HTTPException(410, "This card was checked out. Please see reception.")
     texts, trace = _heard(body, agents.transcribe_booking)
     if not texts:
-        _lost[body.lost or ""] = entry  # nothing heard: the same question stays open
-        return {"found": False, "reason": _not_heard(trace), "text": "", "trace": trace}
-    matches = [
-        g for uid in entry["guests"] if (g := guests.get(uid))
-        and any(checkin.answer_matches(entry["question"], t, g.booking) for t in texts)
-    ]
-    trace.append({"agent": "code: answer vs booking", "result": f"{len(matches)} match", "ms": 0, "fallback": False})
-    if len(matches) != 1:
-        _lost_failures.append(time.monotonic())
-        return {"found": False, "reason": "not_found", "text": texts[-1], "trace": trace}
-    guest = matches[0]
-    text = texts[-1]
-    if not guest.enrolled:
-        # No face template: the robot cannot verify this guest.
-        return {"found": True, "next": "reception", "text": text, "trace": trace}
-    if failed_checks(guest.card.user_id) >= config.VERIFY_MAX_FAILS:
-        return {"found": True, "next": "locked", "text": text, "trace": trace}
-    session = sessions.add(VerifySession(guest.card.user_id, guest.card.room))
-    session.voice_needed = guest.voice is not None
-    return {
-        "found": True,
-        "next": "verify",
-        "room": guest.card.room,
-        "profile": guest.profile,
-        "session": session.id,
-        "voice_needed": session.voice_needed,
-        "text": text,
-        "trace": trace,
-    }
+        return {"ok": False, "reason": _not_heard(trace), "trace": trace}
+    session.question_answered = True
+    session.question_ok = any(checkin.answer_matches(session.question, t, guest.booking) for t in texts)
+    trace.append({"agent": "code: answer vs booking", "result": "fits" if session.question_ok else "does not fit", "ms": 0, "fallback": False})
+    if not session.question_ok:
+        count_failure(session)
+    return {"ok": session.question_ok, "reason": None if session.question_ok else "wrong", "trace": trace}
 
 
 @app.post("/api/keys/spare")

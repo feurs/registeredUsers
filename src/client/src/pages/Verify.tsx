@@ -17,11 +17,9 @@ const CARD_OK_MS = 1300
 type Phase =
   | { kind: 'card' } // step 1: looking for a room card
   | { kind: 'cardOk'; room: string; then: Phase } // brief success animation, then `then`
-  | { kind: 'enroll'; room: string; session: string; busy: boolean; error?: string } // first visit
   | { kind: 'ready'; room: string; session: string; status: VerifyStatus } // card accepted, face check next
   | { kind: 'running'; room: string; status: VerifyStatus }
   | { kind: 'done'; room: string; status: VerifyStatus }
-  | { kind: 'enrolled'; room: string }
   | { kind: 'error'; message: string }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -29,7 +27,7 @@ const percent = (r: number) => `${Math.round(r * 100)}%`
 
 function scanState(phase: Phase): ScanState {
   if (phase.kind === 'running') return 'scanning'
-  if (phase.kind === 'enrolled' || phase.kind === 'cardOk') return 'passed'
+  if (phase.kind === 'cardOk') return 'passed'
   if (phase.kind === 'done') return phase.status.state === 'accepted' ? 'passed' : 'failed'
   return 'idle'
 }
@@ -64,15 +62,15 @@ export default function Verify() {
             if (cancelled) return
             if (r.found && r.valid && (r.next === 'no_face' || r.next === 'registered')) {
               setCardNotice('No consent for face registration on this card. Please see reception.')
+            } else if (r.found && r.valid && r.next === 'enroll') {
+              // The face is saved only by the robot check-in (with liveness and a second check).
+              setCardNotice('Not checked in yet. Please check in at the robot first.')
             } else if (r.found && r.valid && r.next === 'locked') {
               setCardNotice('Too many failed checks for this guest. Please see reception.')
             } else if (r.found && r.valid) {
               setCardNotice(null)
               setFrames([])
-              const then: Phase =
-                r.next === 'enroll'
-                  ? { kind: 'enroll', room: r.room, session: r.session, busy: false }
-                  : { kind: 'ready', room: r.room, session: r.session, status: r.status }
+              const then: Phase = { kind: 'ready', room: r.room, session: r.session, status: r.status }
               setPhase({ kind: 'cardOk', room: r.room, then })
               return
             }
@@ -100,20 +98,6 @@ export default function Verify() {
     setCardNotice(null)
     setFrames([])
     setPhase({ kind: 'card' })
-  }
-
-  // Step 2a, first visit: save the face.
-  const enroll = async () => {
-    if (phase.kind !== 'enroll') return
-    const image = grab()
-    if (!image) return
-    setPhase({ ...phase, busy: true, error: undefined })
-    try {
-      const r = await api.enroll(phase.session, image)
-      setPhase({ kind: 'enrolled', room: r.room })
-    } catch (e) {
-      setPhase({ ...phase, busy: false, error: (e as Error).message })
-    }
   }
 
   // Step 2b: 5 s face check against the saved template.
@@ -190,25 +174,6 @@ export default function Verify() {
             </div>
           )}
 
-          {phase.kind === 'enroll' && (
-            <div className="outcome">
-              <h2 className="outcome__title">Welcome, room {phase.room}</h2>
-              <p>
-                This is your first visit. I'll save your face so that next time your card and your face open the door.
-                Only a template of 128 numbers is kept, in memory, and it is deleted at checkout.
-              </p>
-              {phase.error && <p className="err">{phase.error}</p>}
-              <div className="station__actions">
-                <button type="button" className="btn btn--primary btn--large" onClick={enroll} disabled={phase.busy || !camera.active}>
-                  {phase.busy ? 'Saving…' : 'Save my face'}
-                </button>
-                <button type="button" className="btn btn--large" onClick={restart} disabled={phase.busy}>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-
           {phase.kind === 'ready' && (
             <div className="station__form">
               <p className="station__lead">Card for room {phase.room} accepted. Lower the card and look at the camera.</p>
@@ -228,17 +193,6 @@ export default function Verify() {
 
           {phase.kind === 'done' && <Result room={phase.room} status={phase.status} onRetry={restart} />}
 
-          {phase.kind === 'enrolled' && (
-            <div className="outcome outcome--ok" role="status">
-              <h2 className="outcome__title">Room {phase.room} is unlocked</h2>
-              <p>Your face is saved. Next time, show your card and look at the camera.</p>
-              <div className="station__actions">
-                <Link to="/" className="btn btn--primary btn--large link-btn">
-                  Done
-                </Link>
-              </div>
-            </div>
-          )}
 
           {phase.kind === 'error' && (
             <div className="outcome outcome--err" role="alert">
@@ -259,7 +213,7 @@ export default function Verify() {
 /** Two-step progress: the card, then the face. */
 function Steps({ phase }: { phase: Phase }) {
   const cardDone = phase.kind !== 'card'
-  const faceDone = phase.kind === 'enrolled' || (phase.kind === 'done' && phase.status.state === 'accepted')
+  const faceDone = phase.kind === 'done' && phase.status.state === 'accepted'
   const faceFailed = phase.kind === 'done' && phase.status.state === 'rejected'
   const step = (label: string, n: number, done: boolean, current: boolean, failed = false) => (
     <li className={`steps__item${done ? ' steps__item--done' : ''}${current ? ' steps__item--current' : ''}${failed ? ' steps__item--failed' : ''}`}>

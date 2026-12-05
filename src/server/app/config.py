@@ -97,9 +97,40 @@ VAD_MIN_SPEECH_SHORT_MS = int(os.environ.get("VAD_MIN_SPEECH_SHORT_MS", 160))
 LIP_MODEL = MODELS_DIR / os.environ.get("LIP_MODEL", "face_landmarker.task")
 # Voice template: WeSpeaker ResNet34 (VoxCeleb2, CC BY 4.0), ONNX, in MODELS_DIR.
 VOICE_MODEL = MODELS_DIR / os.environ.get("VOICE_MODEL", "voxceleb_resnet34_LM.onnx")
+
+# Every local model file, and what stops working without it. main.py logs the missing ones at
+# startup and /api/health lists them. src/scripts/download_models.sh downloads them all: keep in sync.
+MODEL_FILES = {
+    YUNET_MODEL: "face detection and head turns: every face step fails",
+    SFACE_MODEL: "face template: every face step fails",
+    **{p: f"robot voice ({lang}): the robot cannot speak" for lang, p in TTS_VOICES.items()},
+    **{p.with_name(p.name + ".json"): f"robot voice settings ({lang}): the robot cannot speak" for lang, p in TTS_VOICES.items()},
+    VOICE_MODEL: "voice template: no voice step, A and C get a booking question instead",
+    VAD_MODEL: "speech detector: noise is sent to Apertus speech-to-text",
+    LIP_MODEL: "lip check: off, anyone talking nearby can be heard",
+}
+
+
+def missing_models() -> dict[str, str]:
+    """{file name: what stops working} for every model file not in MODELS_DIR."""
+    return {p.name: what for p, what in MODEL_FILES.items() if not p.exists()}
 # Voice check: cosine similarity of WeSpeaker embeddings that counts as the same voice.
 # Piper test voices: same 0.68-0.86, other 0.05-0.12. Not yet measured on real people.
 VOICE_THRESHOLD = float(os.environ.get("VOICE_THRESHOLD", 0.45))
+# Robot check-in by profile (main.enroll_complete): the face, then the voice (A reads a sentence on
+# screen, C repeats it after the robot) or one booking question (B; A when the voice failed).
+ENROLL_PHRASE_WORDS = {"A": 6, "C": 5}  # longest check-in sentence per profile
+# Such short sentences hold little voice, so check-in accepts less than verification
+# (voice.MIN_VOICED_S = 1.5 s). Not yet measured how much worse the template gets.
+# Type C also gets the 5-word sentence and this minimum at verification: they repeat it from memory.
+ENROLL_MIN_VOICE_S = float(os.environ.get("ENROLL_MIN_VOICE_S", 1.0))
+CHECKIN_QUESTIONS = int(os.environ.get("CHECKIN_QUESTIONS", 1))  # booking questions at check-in
+ENROLL_VOICE_TRIES = 3  # then A gets the booking question, C is sent to reception
+# Check-in face: the same head-turn challenge as verification (main.enroll_frame). A failed
+# challenge may be repeated this often; the last failure counts towards VERIFY_MAX_FAILS.
+ENROLL_FACE_TRIES = int(os.environ.get("ENROLL_FACE_TRIES", 3))
+# Type C cannot see the camera: more time to find it and to follow the spoken turns.
+ENROLL_FACE_TIMEOUT_C = float(os.environ.get("ENROLL_FACE_TIMEOUT_C", 40))
 # How long a verified guest may keep asking questions without a new check (seconds).
 GRANT_SECONDS = int(os.environ.get("GRANT_SECONDS", 120))  # fixed, not extended by use
 # Liveness: turned-head frames must still match the guest (lower bar than straight frames, since

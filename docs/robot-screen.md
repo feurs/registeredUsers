@@ -48,21 +48,48 @@ read. Nothing else makes a sound. The microphone
 ignores the robot's own voice and its sounds.
 
 **1. Check in with the robot** (after reception has issued the card and asked for consent):
-room card (QR to the camera) → **two questions about the booking**, picked at random from: last two digits of the
-phone number, the country the guest travelled from, how many people are in the booking, the check-out day
-(`checkin.py`, fixed text EN/DE, no model). Code compares the answers with the booking, loosely about how it is said
-("sixty seven", "Deutschland", "Monday the 7th") and strictly about the fact. The robot never says which answer was
-wrong; if not all fit, nothing is saved and it counts as a failed check → face (only with face consent; the server
-refuses it before the answers fit; taken once the robot has finished talking, plus 1.2 s, and the face holds still) →
-voice (only with voice consent; the guest reads a ~10-word sentence, only a 256-number speaker embedding is kept).
+room card (QR to the camera) → face with the same head-turn liveness check as verification (only with face
+consent; starts once the robot has finished talking, plus 1.2 s). No template exists yet, so every frame is compared
+with the challenge's first straight-ahead frame: a photo or screen cannot turn, and a face swapped in for the turns
+does not match. The template is the mean of the matching straight-ahead frames (`POST /api/enroll/{id}/frame`).
+A failed challenge starts again, 3 times in all (`ENROLL_FACE_TRIES`); the last failure counts as a failed check.
+Type C has 40 s per challenge instead of 20 (`ENROLL_FACE_TIMEOUT_C`) → by guest type:
+
+| Type | Second step | Needed to pass |
+|---|---|---|
+| A | voice: reads a sentence of at most 6 words shown on screen (the robot does not say it) | face + voice, or face + one booking question if the voice fails (3 tries) |
+| B | one booking question, typed | face + the question |
+| C | voice: repeats a sentence of at most 5 words after the robot (said again on every retry) | face + voice; after 3 failed tries, reception |
+
+Without voice consent, or without the voice model in `models/`, A and C get the booking question too.
+The sentence comes from the server (`/api/enroll/{id}/phrase`, `checkin.short_phrase`): "The golden owl sings
+tonight.", "Die goldenen Eulen singen am Hafen." (C, German: "… singen heute."). At check-in it only gives the
+guest something to say: the sample is checked locally, with no Apertus call. The speech detector drops noise (no try
+used), then the voice embedding needs 1.0 s of voice (`ENROLL_MIN_VOICE_S`; verification needs 1.5 s). One good
+sample is enough. The words are checked only at verification, on a fresh sentence. Piper, 5 Dec: a check-in sample
+gives 1.4–1.6 s of voice; at verification the same voice scored 0.68–0.77 and another voice 0.12–0.14
+(`VOICE_THRESHOLD` 0.45). Real voices are not measured yet.
+The booking question is picked at random from: last two digits of the phone number, the country the guest
+travelled from, how many people are in the booking, the check-out day (`checkin.py`, fixed text EN/DE, no model).
+Code compares the answer with the booking, loosely about how it is said ("sixty seven", "Deutschland", "Monday the
+7th") and strictly about the fact. Typed short forms count only as the whole answer: country codes ("CH", "DE"),
+weekdays ("Mon", "Mo"); a typed phone number counts if it is the end of the booked one ("079 123 45 67").
+A wrong answer counts as a failed check.
+**Nothing is saved before the end:** the server only holds the face template and the voice embedding in the session.
+`/api/enroll/{id}/complete` checks the type's rule and only then saves both (or nothing). Card possession alone
+starts a check-in: reception has already checked the guest's ID (accepted trade-off).
 The phone, country and number of guests are entered on `/guests` (test guests). The secret word is gone.
 
 **2. Ask about the stay** ("When do I check out?", "Which room am I in?", "Is breakfast included?"). Answered only
 after code has verified the guest:
 room card → face with a head-turn liveness challenge (every frame must be the guest; a face leaving the camera
 restarts it) → voice: the guest reads aloud a fresh random sentence shown on the screen ("The golden owl sings
-near the harbour."; spoken by the robot for blind guests). At least 3 of its 4 key words must be in the transcript
-(so a recording from the lobby does not work) **and** the voice must match the template (WeSpeaker, cosine ≥ `VOICE_THRESHOLD`) →
+near the harbour."). Blind guests (type C) hear it from the robot and repeat it from memory, so they get the short
+check-in sentence (5 words, "The golden owl sings tonight."), spoken slower than other lines (Piper speed 0.75), and
+1.0 s of voice is enough (1.5 s for the others). At least 3 of its 4 key words must be in the transcript, also
+inside a word the transcript joined ("kleinzüge" holds "Züge") (so a recording from the lobby does not work).
+Too little voice, or half a sentence (fewer words than its 4 key words), is "please repeat" and uses no try (at most 3 times). During the sentence the microphone waits for 2.2 s of silence, not 1.3 s: guests pause between the words they recall, and a cut-off half sentence used to fail the word check. The staff panel shows how many key words were heard ("wrong, 2 of 4 key words"). Measured with Piper (5 Dec, 5-word sentences): EN 18/20,
+DE 25/30 after replacing often misheard words (Tiger, Eulen, hellen, singen); before, about 16/24 **and** the voice must match the template (WeSpeaker, cosine ≥ `VOICE_THRESHOLD`) →
 `/api/verify/{id}/complete` issues a token (one per check, fixed 120 s) → the **stay agent** answers from this
 guest's booking only, in one short sentence. Follow-up questions use the token until the guest steps away
 (2 s without a close face), then it is dropped. A guest who is not checked in with the robot yet is checked in
@@ -93,16 +120,24 @@ in a real hotel; mock lock system).
 "The maximum number of verification attempts has been reached…" and starts no new check.
 
 **3. Lost key / card problem.** "I lost my key card", "my card doesn't work" (EN/DE, also "locked out", "Schlüssel
-verloren", "Karte geht nicht"). The robot does not rely on the card, so it asks
-two simple things, one at a time (said, or typed by type B; the keyboard opens only for type B):
-"What is your room number?" (`/api/lost/identify`), then one booking question that every guest of that room can
-answer (`/api/lost/answer`). It always asks the question, so the robot never tells whether a room is occupied.
-Code needs exactly one guest of that room whose booking fits the answer (two 70B transcripts in parallel: plain,
-and hinted for numbers; digits or words, EN/DE). Surnames were dropped: speech-to-text mangled them.
-Then the same face + liveness + read-aloud voice check as for questions. Only then
-`/api/keys/spare` records the reactivation (mock lock system) and the robot says "Thanks, it's you. Your key card for
-room 214 has been reactivated." The answer never contains a name and "not found" does not say which part was wrong; after 8 failed
-lookups a minute, lookups stop for a minute. Three tries, then "Sorry, I couldn't find your booking."
+verloren", "Karte geht nicht"). The robot only manages room cards, so "lost access to my room / account" counts too,
+and so do the usual mishearings of "card" ("cart", "kart"); "lost access to the Wi-Fi" stays a Wi-Fi question. There is no card, so the person is identified by face and voice, not by facts:
+1. "What is your room number?" (`/api/lost/identify`; said, or typed by type B, two 70B transcripts in parallel).
+   The room number is only a lookup: it starts a face check whatever the room, so the robot never tells whether a room
+   is occupied.
+2. Face with the head-turn liveness check, compared only with the checked-in guests of that room. The first
+   straight-ahead frame that matches one of them picks the guest; every later frame must be that guest (1:1).
+   A face that matches nobody times out like a failed check, without saying why.
+3. Only now does the robot know who it is (`guest` in the frame reply: type, what comes next):
+   - with a voice template (A, C): reads a fresh sentence aloud (C: repeats it), transcript + voice must match;
+   - without one (type B always; A or C without voice consent or whose voice failed at check-in): one booking
+     question from that guest's booking (`/api/verify/{id}/question`, `/answer`), typed by B, said by A and C.
+     One try.
+4. `/api/verify/{id}/complete` → `/api/keys/spare` records the reactivation (mock lock system): "Thanks, it's you.
+   Your key card for room 214 has been reactivated."
+
+Nothing before the face says whether the room has a guest. After 8 failed lookups or unmatched faces a minute,
+lookups stop for a minute. A guest with three failed checks is stopped when their face matches (script 16.1).
 A failed check never announces a staff call.
 
 Every robot line is short: about ten words, two sentences at most (`src/eval/phrases_check.py`).
@@ -117,8 +152,8 @@ Stored with the guest (`profile`); the robot learns it from the room card and ad
 | Type | Who | Robot |
 |---|---|---|
 | A | standard | voice in and out, nothing written on screen |
-| B | cannot hear or speak | everything the robot says also appears as text; keyboard opens by itself; no voice step (no voice consent possible) |
-| C | cannot see the screen | voice only: no keyboard; booking questions answered aloud; card prompt says how far to hold it |
+| B | cannot hear or speak | everything the robot says also appears as text; keyboard opens by itself; microphone off once the card is read; no voice step (reception cannot record voice consent for B) |
+| C | cannot see the screen | voice only: no keyboard; booking questions answered aloud; card prompt says how far to hold it; face step: "turn towards my voice", which way to step ("a small step to your left"), 20 s before the robot gives up instead of 6 |
 
 Before the card is read the robot does not know the type: a guest who cannot hear taps the keyboard button,
 which also turns on the text.
