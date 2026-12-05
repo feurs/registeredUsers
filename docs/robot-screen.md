@@ -89,7 +89,10 @@ check-in sentence (5 words, "The golden owl sings tonight."), spoken slower than
 1.0 s of voice is enough (1.5 s for the others). At least 3 of its 4 key words must be in the transcript, also
 inside a word the transcript joined ("kleinzüge" holds "Züge") (so a recording from the lobby does not work).
 Too little voice, or half a sentence (fewer words than its 4 key words), is "please repeat" and uses no try (at most 3 times). During the sentence the microphone waits for 2.2 s of silence, not 1.3 s: guests pause between the words they recall, and a cut-off half sentence used to fail the word check. The staff panel shows how many key words were heard ("wrong, 2 of 4 key words"). Measured with Piper (5 Dec, 5-word sentences): EN 18/20,
-DE 25/30 after replacing often misheard words (Tiger, Eulen, hellen, singen); before, about 16/24 **and** the voice must match the template (WeSpeaker, cosine ≥ `VOICE_THRESHOLD`) →
+DE 25/30 after replacing often misheard words (Tiger, Eulen, hellen, singen); before, about 16/24. In the same
+clip the voice must also match the template (WeSpeaker, cosine ≥ `VOICE_THRESHOLD`). Type B cannot speak, so
+instead of the voice they type the answer to one booking question (`/api/verify/{id}/question`, `/answer`; one
+try, as in the lost-card flow) →
 `/api/verify/{id}/complete` issues a token (one per check, fixed 120 s) → the **stay agent** answers from this
 guest's booking only, in one short sentence. Follow-up questions use the token until the guest steps away
 (2 s without a close face), then it is dropped. A guest who is not checked in with the robot yet is checked in

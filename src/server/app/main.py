@@ -254,11 +254,14 @@ def scan_card(body: ImageIn):
     if guest.enrolled:
         session = sessions.add(VerifySession(card.user_id, card.room))
         session.voice_needed = guest.voice is not None  # a voice template exists: the voice must match too
+        # Type B cannot speak, so no voice check: one booking question instead, as in the lost-card flow.
+        session.question_needed = guest.profile == "B"
         return found | {
             "next": "verify",
             "session": session.id,
             "status": session.status(),
             "voice_needed": session.voice_needed,
+            "question_needed": session.question_needed,
         }
     if found["registered"]:
         # Checked in already (questions answered, no face): no new enrol session, so the voice
@@ -897,8 +900,8 @@ def lost_identify(body: LostIn):
 
 @app.post("/api/verify/{session_id}/question")
 def verify_question(session_id: str, body: LangIn):
-    """Lost card, after the face: one booking question for a guest without a voice template
-    (type B always, who cannot speak). Code picks it from this guest's booking."""
+    """After the face: one booking question. Type B always (cannot speak, so no voice check), and
+    on a lost card any guest without a voice template. Code picks it from this guest's booking."""
     session = verify_session(session_id)
     if not session.question_needed or session.status().get("state") != "accepted":
         raise HTTPException(409, "No question for this check.")

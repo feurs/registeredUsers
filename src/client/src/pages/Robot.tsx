@@ -103,12 +103,12 @@ type Scene =
   | { kind: 'registered' }
   // asking about the stay: verify first
   | { kind: 'qcard' }
-  | { kind: 'qface'; session: string; voiceNeeded: boolean; status: VerifyStatus | null }
+  | { kind: 'qface'; session: string; voiceNeeded: boolean; questionNeeded: boolean; status: VerifyStatus | null }
   | { kind: 'qvoice'; session: string; phrase: string }
   // lost key: who is it (room + surname, no card), then the same face + voice check, then a spare key
   | { kind: 'lostid'; tries: number }
   /** Lost card after the face: one booking question (type B, or no voice template). */
-  | { kind: 'lostq'; session: string; question: string }
+  | { kind: 'lostq'; session: string; question: string } // the booking question after the face (lost card, or type B)
   // Wi-Fi: room card only (no face, no voice), then the network and password on the screen
   | { kind: 'wcard' }
   | { kind: 'wifi'; ssid: string; password: string }
@@ -508,7 +508,7 @@ export default function Robot() {
           voiceOk.current = false // known only once the face has picked the guest
           lastStep.current = -1
           say(tt.lostThanks)
-          setScene({ kind: 'qface', session: r.session, voiceNeeded: false, status: null })
+          setScene({ kind: 'qface', session: r.session, voiceNeeded: false, questionNeeded: false, status: null })
         } else if (r.reason === 'unavailable') say(tt.techRetry)
         else if (r.reason === 'not_heard') say(tt.didntHear)
         else if (r.reason === 'no_room' && tries + 1 < 3) {
@@ -520,10 +520,10 @@ export default function Robot() {
         }
         return
       }
-      // After the face: the booking answer must fit this guest's booking. One try.
+      // After the face (lost card, or type B with a card): the answer must fit this guest's booking. One try.
       const r = await api.verifyAnswer(current.session, { ...input, lang: langRef.current })
       if (my !== epoch.current) return
-      if (r.trace) addTrace('Lost card: booking question', r.trace)
+      if (r.trace) addTrace('Booking question', r.trace)
       setLastHeard('•••') // an answer about the booking: not for the screen
       if (r.ok) {
         setBusy(false)
@@ -885,11 +885,17 @@ export default function Robot() {
                 return
               }
               if (r.next === 'verify') {
-                // Face already saved: face with liveness, then the voice reading a fresh sentence.
-                // It unlocks the answer to a question about the stay.
+                // Face already saved: face with liveness, then the voice reading a fresh sentence
+                // (type B: one booking question). It unlocks the answer to a question about the stay.
                 voiceOk.current = !r.voice_needed
                 lastStep.current = -1
-                setScene({ kind: 'qface', session: r.session, voiceNeeded: r.voice_needed, status: null })
+                setScene({
+                  kind: 'qface',
+                  session: r.session,
+                  voiceNeeded: r.voice_needed,
+                  questionNeeded: r.question_needed,
+                  status: null,
+                })
                 return
               }
               if (r.next === 'registered') {
@@ -1001,6 +1007,7 @@ export default function Robot() {
     const enrolling = current.kind === 'face'
     const { session } = current
     const voiceNeeded = current.kind === 'qface' && current.voiceNeeded
+    const questionNeeded = current.kind === 'qface' && current.questionNeeded
     let cancelled = false
     ;(async () => {
       if (lookSaid.current !== session) {
@@ -1057,8 +1064,8 @@ export default function Robot() {
                 setProfile(who.profile)
                 if (who.profile === 'B') setKeyboard(true)
               }
-              if (who?.question_needed) {
-                // No voice template (type B always): one booking question, typed or said.
+              if (who ? who.question_needed : questionNeeded) {
+                // Type B (cannot speak), or a lost card without a voice template: one booking question.
                 const { question } = await api.verifyQuestion(session, langRef.current)
                 if (cancelled) return
                 if (!question) {

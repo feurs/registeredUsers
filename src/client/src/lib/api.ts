@@ -89,7 +89,7 @@ export type CardScan =
   | { found: false }
   | { found: true; valid: false; reason: string }
   | (ValidCard & { next: 'enroll'; session: string })
-  | (ValidCard & { next: 'verify'; session: string; status: VerifyStatus; voice_needed: boolean })
+  | (ValidCard & { next: 'verify'; session: string; status: VerifyStatus; voice_needed: boolean; question_needed: boolean })
   /** Checked in already, without a face template: nothing to enrol, nothing to verify a face with. */
   | (ValidCard & { next: 'registered' })
   /** Valid card, but the guest did not agree to face registration at reception. */
