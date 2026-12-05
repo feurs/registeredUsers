@@ -1,9 +1,9 @@
 """The robot's script and system prompt, kept in prompts/robot_phrases.md (edited by the team).
 
 Section "## 0. Who the robot is" is the system prompt: who the robot is, its tasks, how it
-talks and the rules it never breaks. Every Apertus agent that writes words for a guest gets
-it (agents.concierge). Narrow agents (router, guard, checker, interviewer) keep their own short
-prompts: with the identity the interviewer started to change the meaning of security questions.
+talks and the rules it never breaks. The agents that write free text for guests get it
+(agents.stay, agents.hotel). Narrow agents (router, guard, listener) keep their own short
+prompts: with the identity the old interviewer started to change the meaning of security questions.
 The file is re-read when it changes, so edits apply without restarting the server.
 
 Also here: the "at most two sentences" rule. The prompt asks for it, and `limit_sentences`

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Hack Apertus (Basel, challenge partner Helbling) submission: a privacy-first prototype for a concierge robot that verifies a hotel guest before e.g. reactivating a room key. The brief is in `challenge_description.md`. Feature docs, which go deeper than this file, are in `docs/`: `robot-screen.md` (robot UI + Apertus agents), `face-match.md` (card + face + liveness), `tts.md` (Piper).
+Hack Apertus (Basel, challenge partner Helbling) submission: a privacy-first prototype for a concierge robot that verifies a hotel guest before e.g. reactivating a room key. The brief is in `challenge_description.md`. Feature docs, which go deeper than this file, are in `docs/`: `robot-screen.md` (robot UI, flows, Apertus agents, system prompt), `face-match.md` (card + face + liveness), `tts.md` (Piper).
 
 The repo follows a fixed hackathon template: **don't rename or move** `README.md`, `technical_report.md`, `challenge_description.md`, `LICENSE` or `src/`. All code lives under `src/`. Submissions must use the Apertus v1.5 model family (8B / 70B).
 
@@ -33,6 +33,11 @@ cd src/server && uv run python ../eval/agents_eval.py [apertus-v1-5-8b apertus-v
 # With model names it starts its own backend on :5191 per model. Real voice clips go in
 # src/eval/real_clips/ (git-ignored, see real_clips.example.csv).
 cd src/server && uv run python ../eval/commands_eval.py [apertus-v1-5-8b apertus-v1-5-70b]
+# Spoken-command eval: Piper speaks command_cases.json to /api/robot/command (backend must be running)
+cd src/server && uv run python ../eval/commands_eval.py
+
+# Every robot line ≤ 2 sentences (robot_phrases.md + robotText.ts)
+cd src/server && uv run python ../eval/phrases_check.py
 
 # Apertus from the CLI (text or image)
 node src/scripts/ask.mjs "Hello"
@@ -42,9 +47,9 @@ node src/scripts/ask.mjs --list
 
 There is no unit test suite and no Python linter. Backend API docs: http://127.0.0.1:5181/docs. TTS test page: http://127.0.0.1:5181/tts.
 
-Client routes: `/` robot screen (`Robot.tsx`; `/?debug` shows the camera feed and mic info), `/reception` (simulated desk: issues cards, records consent), `/verify` (card → face + liveness), `/lab` (raw face match + Apertus frame descriptions), `/home`.
+Client routes: `/` robot screen (`Robot.tsx`; `/?staff` shows settings and the agents panel, `/?debug` also the camera feed), `/guests` (test page: add a guest, get the QR), `/reception` (simulated desk: issues cards, records consent), `/verify` (card → face + liveness), `/lab` (raw face match + Apertus frame descriptions), `/home`.
 
-Config is read from the environment, falling back to `.env.local` / `.env` in the **repo root** (both `src/server/app/config.py` and `ask.mjs` load it). Apertus: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_NAME` (template-mandated names; `APERTUS_ENDPOINT` / `APERTUS_API_KEY` are fallbacks). All tunables are in `config.py` (verify/yaw thresholds, `PRESENCE_MIN_FACE`, `ROBOT_MODEL`, `GUARD_MODEL`, `LISTENER_MODEL` (speech-to-text, default 70B; keep it only while its median delay in `commands_eval.py` is ≤ 2 s), `LISTENER_TIMEOUT`, model and voice file names). The listener prompts (one per model) are in `agents.py`; when changing one, re-run `commands_eval.py` against a backend started with the new code (it is not reloaded unless run with `--reload`).
+Config is read from the environment, falling back to `.env.local` / `.env` in the **repo root** (both `src/server/app/config.py` and `ask.mjs` load it). Apertus: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_NAME` (template-mandated names; `APERTUS_ENDPOINT` / `APERTUS_API_KEY` are fallbacks). All tunables are in `config.py` (verify/yaw thresholds, `PRESENCE_MIN_FACE`, `VOICE_THRESHOLD`, `ROBOT_MODEL`, `GUARD_MODEL`, `STAY_MODEL`, `LISTENER_MODEL`, model and voice file names).
 
 ## Architecture
 
@@ -55,10 +60,15 @@ Two processes: the browser only talks to Vite, which proxies `/api` to the Pytho
 **Guest lifecycle** (`main.py` → `cards.py` → `guests.py` → `face.py` / `checkin.py`):
 1. Reception issues a guest + HMAC-signed QR room card (`RV1;uid=…;room=…;iat=…;sig=…`) and records consent (face, voice).
 2. The robot scans the card (`POST /api/card/scan`). A valid card for a checked-in guest opens an enroll session (first visit) or a verify session (face already saved).
-3. Enroll: one frame with exactly one face → only the 128-d SFace feature is stored (403 without face consent). Then two questions (`checkin.py`): a fixed-text secret word, stored as a salted SHA-256 hash, plus one random open question, kept as normalised text.
+3. Enroll: first two random questions about the guest's own booking (`checkin.py`: last two phone digits, country travelled from, number of guests, check-out day), checked by code against `booking.py`; answers are not stored. Then one frame with exactly one face → only the 128-d SFace feature is stored (403 without face consent). The old secret word was removed; its hash fields are still read for old guests.
 4. Verify: frames stream to `POST /api/verify/{session}/frame`. `VerifySession.record()` runs a server-side liveness challenge (straight → left/right in random order → straight) using yaw from YuNet's 5 landmarks, plus 1:1 cosine matching of straight-ahead frames (`SFACE_THRESHOLD` = 0.363). The client only renders `status`.
+5. Voice (with voice consent): at enroll the guest reads a sentence and only a 256-d WeSpeaker embedding is kept. At verify the guest reads a fresh random sentence (`/phrase`, `/voice`): the transcript must contain its key words and the voice must match (`VOICE_THRESHOLD`). `/api/verify/{session}/complete` then issues a short-lived one-shot token.
 
-**Apertus agents** (`agents.py`, used by `POST /api/robot/message` and the enroll question endpoints): router, guard, concierge, interviewer and checker. Each is a separate narrow call with its own prompt and no guest data. Classifiers use few-shot examples and fall back to a default label on errors or off-format output. The guard runs regex `RULES` before the model. Router and guard run together via `agents.parallel()`. The interviewer's output is checked (no first person, no titles, exactly one question) and falls back to fixed text. Every agent returns a `Trace`, shown in the robot UI's "Apertus agents" panel. The listener (`transcribe()`, speech-to-text) gets the screen language as a hint, drops transcripts in a non-Latin script ("wrong language") and reports gateway errors as "unavailable"; neither counts as "not heard" or uses up a voice-check try. Never put the sentence the guest must read into its prompt. When changing a prompt or its few-shot examples, re-run `src/eval/agents_eval.py`. The cases in `agent_cases.json` must stay distinct from the prompt examples.
+**Robot flows** (details in `docs/robot-screen.md`): spoken or typed input goes to `POST /api/robot/command`, which returns an action (start_checkin, question, lost_key, call_staff, …). Public hotel information is answered by the hotel agent without any check. Questions about the stay are answered by `POST /api/robot/ask` only with a verify token, from that guest's mock booking (`booking.py`). Wi-Fi: `POST /api/wifi` shows SSID and password for a valid card of a checked-in guest (card only, no face or voice). Lost key: `POST /api/lost/identify` (room number) → `POST /api/lost/answer` (one booking question, 1:1, throttled) → face + voice → `POST /api/keys/spare` records a single-use key (mock dispenser). At most three failed checks per guest, then staff.
+
+**System prompt and script:** `src/server/app/prompts/robot_phrases.md` is the team's dialogue script. Its section 0 ("Who the robot is") is the robot's system prompt; `app/prompts.py` reads it (re-read on file change) and the two agents that write free text for guests (stay, hotel) get it. Most other sections are design spec, not built; the file header lists what is built. `prompts.limit_sentences` cuts any Apertus reply to two sentences / 180 chars. Built-in robot lines live in `robotText.ts`; run `phrases_check.py` after changing either file.
+
+**Apertus agents** (`agents.py`, used by the robot and enroll endpoints): router, guard, stay, hotel and listener (speech-to-text, Apertus audio input; `transcribe_room` / `transcribe_booking` add step hints). Each is a separate narrow call with its own prompt; only the stay agent sees guest data (the verified guest's own booking). Classifiers use few-shot examples and fall back to a default label on errors or off-format output. The guard runs regex `RULES` before the model. Router and guard run together via `agents.parallel()`. `phrase` (interviewer) and `check_answer` (checker) are still defined but no longer called since check-in switched to booking questions. Every agent returns a `Trace`, shown in the robot UI's "Apertus agents" panel. When changing a prompt or its few-shot examples, re-run `src/eval/agents_eval.py`. The cases in `agent_cases.json` must stay distinct from the prompt examples.
 
 **Guest storage** depends on `MONGODB_CONNECTION_URL`. When it is set, `app/database/` keeps guests in MongoDB (`MongoGuestStore`, collection `guests`, database `MONGODB_DATABASE`, default `apertus_identity`) and the card signing key in `meta`, so cards survive restarts. If the URL is set but unreachable, startup fails rather than falling back to memory. Without the URL, guests live in the in-memory `GuestStore` and a restart voids everything. Both stores expose the same methods; keep them in sync. `CARD_SECRET` overrides the signing key. Robot sessions (`SessionStore`) are always in memory. No photos are stored anywhere, only the SFace template.
 
