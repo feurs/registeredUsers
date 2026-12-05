@@ -4,6 +4,8 @@ Images are processed in memory and never stored. Two templates match when their
 cosine similarity is >= 0.363, OpenCV's recommended threshold for SFace.
 """
 
+from __future__ import annotations
+
 import base64
 import os
 import time

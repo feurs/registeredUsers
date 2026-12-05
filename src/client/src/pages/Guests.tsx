@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type SubmitEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import PageHeader from '../components/PageHeader'
-import { api, type Consent, type Guest, type Profile } from '../lib/api'
+import { api, ROOM_TYPES, type Consent, type Guest, type Profile } from '../lib/api'
 import './Guests.css'
 
 /** The three kinds of guests the robot serves. */
@@ -30,6 +30,10 @@ export default function Guests() {
   const [room, setRoom] = useState('')
   const [profile, setProfile] = useState<Profile>('A')
   const [consent, setConsent] = useState<Consent>({ face: true, voice: true })
+  // Mock booking: what the robot can tell a verified guest about their stay.
+  const [nights, setNights] = useState(2)
+  const [roomType, setRoomType] = useState<string>(ROOM_TYPES[1])
+  const [breakfast, setBreakfast] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [big, setBig] = useState<Guest | null>(null) // QR shown full screen
@@ -68,6 +72,7 @@ export default function Guests() {
         room,
         { face: consent.face, voice: consent.voice && voicePossible },
         profile,
+        { nights, room_type: roomType, breakfast },
       )
       setFresh(g.user_id)
       setName('')
@@ -126,6 +131,37 @@ export default function Guests() {
                 required
                 disabled={busy}
               />
+            </label>
+          </div>
+
+          <div className="newguest__row">
+            <label className="tfield">
+              Nights
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={nights}
+                onChange={(e) => setNights(Math.max(1, Math.min(30, Number(e.target.value) || 1)))}
+                disabled={busy}
+              />
+            </label>
+            <label className="tfield tfield--grow">
+              Room type
+              <select value={roomType} onChange={(e) => setRoomType(e.target.value)} disabled={busy}>
+                {ROOM_TYPES.map((r) => (
+                  <option key={r}>{r}</option>
+                ))}
+              </select>
+            </label>
+            <label className="check newguest__breakfast">
+              <input
+                type="checkbox"
+                checked={breakfast}
+                onChange={(e) => setBreakfast(e.target.checked)}
+                disabled={busy}
+              />
+              Breakfast included
             </label>
           </div>
 
@@ -202,6 +238,12 @@ export default function Guests() {
                   <img src={g.qr} alt={`QR code for room ${g.room}`} />
                 </button>
                 <p className="gcard__name">{g.name}</p>
+                {g.booking?.check_out && (
+                  <p className="gcard__stay">
+                    {g.booking.room_type} · out {g.booking.check_out} {g.booking.checkout_time}
+                    {g.booking.breakfast ? ' · breakfast' : ''}
+                  </p>
+                )}
                 <ul className="gcard__status">
                   <Status on={g.enrolled} label="Face" off={!g.consent.face ? 'no consent' : undefined} />
                   <Status
@@ -210,6 +252,7 @@ export default function Guests() {
                     off={!g.consent.voice ? 'no consent' : undefined}
                   />
                   <Status on={g.answers > 0} label={g.answers > 0 ? `Answers ${g.answers}/2` : 'Answers'} />
+                  {g.spare_keys > 0 && <Status on label={`Spare key ×${g.spare_keys}`} />}
                 </ul>
                 <footer className="gcard__actions">
                   <a className="btn" href={g.qr} download={`room-${g.room}-${g.user_id}.png`}>

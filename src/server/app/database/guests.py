@@ -14,6 +14,7 @@ One document per guest:
       secret:     {hash: <32 bytes>, salt: <16 bytes>},  # secret word, hashed (checkin.py)
       answers:    {travel_from: "zurich"},      # open answer, normalised
       voice:      {feature: <1024 bytes: 256 x float32>, samples: 2, enrolled_at: "…"},  # with consent
+      booking:    {check_in, nights, check_out, checkout_time, room_type, breakfast},  # mock (booking.py)
       created_at: <date>,
     }
 
@@ -59,6 +60,8 @@ def _guest(doc: dict | None) -> Guest | None:
         voice=np.frombuffer(voice["feature"], dtype=np.float32).copy() if voice.get("feature") else None,
         voice_samples=voice.get("samples", 0),
         voice_at=voice.get("enrolled_at"),
+        booking=doc.get("booking") or {},
+        spare_keys=doc.get("spare_keys", 0),
     )
 
 
@@ -70,9 +73,16 @@ class MongoGuestStore:
         self._col.create_index([("room", ASCENDING), ("issued_at", ASCENDING)])
 
     def add(
-        self, card: Card, name: str = "", consent_face: bool = False, consent_voice: bool = False, profile: str = "A"
+        self,
+        card: Card,
+        name: str = "",
+        consent_face: bool = False,
+        consent_voice: bool = False,
+        profile: str = "A",
+        booking: dict | None = None,
     ) -> Guest:
         doc = {
+            "booking": booking or {},
             "_id": card.user_id,
             "name": name,
             "profile": profile,
@@ -114,6 +124,17 @@ class MongoGuestStore:
             secret = {"hash": Binary(checkin.hash_secret(answer, salt)), "salt": Binary(salt)}
             return self._update(user_id, {"secret": secret})
         return self._update(user_id, {f"answers.{question_id}": checkin.normalise(answer)})
+
+    def in_room(self, room: str) -> list[Guest]:
+        return [_guest(d) for d in self._col.find({"room": room})]
+
+    def add_spare_key(self, user_id: str) -> Guest | None:
+        doc = self._col.find_one_and_update(
+            {"_id": user_id},
+            {"$inc": {"spare_keys": 1}, "$set": {"spare_key_at": datetime.now(timezone.utc)}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return _guest(doc)
 
     def remove(self, user_id: str) -> bool:
         return self._col.delete_one({"_id": user_id}).deleted_count == 1

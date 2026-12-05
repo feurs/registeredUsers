@@ -19,13 +19,14 @@ import {
   type Lang,
   type Profile,
   type Question,
+  type VerifyStatus,
 } from '../lib/api'
 import { unlockAudio } from '../lib/audio'
+import { playCue, preloadSounds } from '../lib/sounds'
 import { TEXT, guessLang, isGreeting } from '../lib/robotText'
 import '../components/robot/robot.css'
 import './Robot.css'
 
-/** Nobody close for this long = the person has left: the robot forgets everything and sleeps. */
 /** Nobody in front of the camera for this long: the robot forgets everything and sleeps. */
 const AWAY_MS = { default: 6_000, card: 20_000, typing: 30_000 }
 /** The robot listens only while a face is in view (or was, this recently: people look down). */
@@ -33,6 +34,14 @@ const FACE_GRACE_MS = 2500
 /** After this many failed voice samples the voice step is skipped. */
 const VOICE_TRIES = 3
 const CARD_GAP_MS = 300
+/** Face frames for the verification (liveness + match), about 6 a second. */
+const VERIFY_GAP_MS = 160
+/** The "your turn" sound at most this often. */
+const LISTEN_CUE_GAP_MS = 2500
+/** Showing the card: back to the start after this long without a card. */
+const CARD_TIMEOUT_MS = 20_000
+/** A verified guest who steps away (no close face this long) loses the verification. */
+const TOKEN_AWAY_MS = 2000
 /** Face check-in: a face this big (share of frame width), this close to the middle, held for 4 checks (~1.2 s). */
 const FACE_MIN_SIZE = 0.13
 const FACE_MAX_OFFSET = 0.18
@@ -42,15 +51,20 @@ const HINT_GAP_MS = 3500
 const HINT_REPEAT_MS = 7000
 /** "Sorry, I did not catch that" at most this often (noise must not make the robot chatty). */
 const DIDNT_HEAR_GAP_MS = 8000
+/** TEMPORARY, for testing: show on screen what the robot heard. Set to false for the demo. */
+const SHOW_HEARD = true
+const HEARD_SHOWN_MS = 8000
 
 /**
  * The robot's screen: only the robot, plus a keyboard for guests who cannot speak.
  * The robot talks (Piper TTS) and listens (Apertus speech-to-text); nothing is written on screen.
  *
- * First scenario: a guest who has just checked in at reception (and given consent there)
- * walks up. The robot offers to check them in with the robot, or to answer a question.
- * Robot check-in = room card -> face (with consent) -> two questions. Apertus agents
- * understand, phrase and check; the backend's code decides every step.
+ * The robot greets ("How can I help?") and waits. Two things a guest can do:
+ *  - check in with the robot: room card -> face (with consent) -> voice -> two questions;
+ *  - ask about their stay (check-out, room, breakfast): answered only after code verified the
+ *    guest: room card -> face with a head-turn liveness check -> voice (the question itself,
+ *    or a phrase) -> token -> the stay agent answers from this guest's booking only.
+ * Apertus agents understand, phrase and check; the backend's code decides every step.
  * Staff controls (microphone, sensitivity, pause, agents) only with `/?staff`.
  */
 type Scene =
@@ -62,6 +76,12 @@ type Scene =
   | { kind: 'questions'; room: string; session: string; consent: Consent; face: boolean }
   | { kind: 'done' }
   | { kind: 'registered' }
+  // asking about the stay: verify first
+  | { kind: 'qcard' }
+  | { kind: 'qface'; session: string; voiceNeeded: boolean; status: VerifyStatus | null }
+  | { kind: 'qvoice'; session: string; phrase: string }
+  // lost key: who is it (room + surname, no card), then the same face + voice check, then a spare key
+  | { kind: 'lostid'; tries: number }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const short = (s: string) => (s.length > 40 ? `${s.slice(0, 38)}…` : s)
@@ -85,7 +105,12 @@ export default function Robot() {
   const onHeard = useRef<(wav: string) => void>(() => {})
   // The robot listens only when someone is in front of it, and not while it talks or thinks (half duplex).
   const lastFaceAt = useRef(0)
-  if (presence.last?.faces) lastFaceAt.current = Date.now()
+  const lastNearAt = useRef(0)
+  // Updated per new presence reading, not per render: a stalled camera must not keep the robot awake.
+  useEffect(() => {
+    if (presence.last?.faces) lastFaceAt.current = Date.now()
+    if (presence.last?.near) lastNearAt.current = Date.now()
+  }, [presence.last])
   const someoneHere = Date.now() - lastFaceAt.current < FACE_GRACE_MS
   const mic = useMicLevel({
     ignore: !screen.active || !awake || !someoneHere || speaker.busy || busy,
@@ -110,7 +135,12 @@ export default function Robot() {
   const [traces, setTraces] = useState<TraceEntry[]>([])
   const [showAgents, setShowAgents] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
-  const [lastHeard, setLastHeard] = useState<string | null>(null)
+  const [lastHeard, setLastHeardState] = useState<string | null>(null)
+  const [heardAt, setHeardAt] = useState(0)
+  const setLastHeard = useCallback((text: string) => {
+    setLastHeardState(text)
+    setHeardAt(Date.now())
+  }, [])
   const [glad, setGlad] = useState(false) // short happy face after a success
   const [burst, setBurst] = useState(0)
   const [bigBurst, setBigBurst] = useState(false)
@@ -120,6 +150,14 @@ export default function Robot() {
   // questions
   const [questions, setQuestions] = useState<Question[] | null>(null)
   const [qIndex, setQIndex] = useState(0)
+
+  // Questions about the stay: the token proves code verified this guest (kept until they leave).
+  const token = useRef<string | null>(null)
+  const pending = useRef<{ text: string; audio?: string } | null>(null) // the question asked before verifying
+  const voiceOk = useRef(false)
+  const purpose = useRef<'question' | 'key'>('question') // what the verification is for
+  const lastStep = useRef(-1)
+  const lastCue = useRef(0)
 
   const lastSeen = useRef(0)
   const traceId = useRef(0)
@@ -144,6 +182,16 @@ export default function Robot() {
     },
     [speak],
   )
+  /** A line that reports a failure: the error sound, then the words. */
+  const sayError = useCallback(
+    (text: string, opts: { queue?: boolean } = {}) => {
+      const ms = playCue('error')
+      // Words as the sound fades, not over it.
+      if (ms) later(Math.round(ms * 0.8), () => say(text, { ...opts, queue: true }))
+      else say(text, { ...opts, queue: true })
+    },
+    [say, later],
+  )
   const addTrace = useCallback((what: string, trace: Trace[]) => {
     setTraces((all) => [...all.slice(-30), { id: ++traceId.current, what, trace }])
   }, [])
@@ -157,7 +205,9 @@ export default function Robot() {
     [later],
   )
 
+  const epoch = useRef(0) // bumps on every reset: late answers from an earlier conversation are dropped
   const resetFlow = useCallback(() => {
+    epoch.current++
     hush()
     timers.current.forEach(clearTimeout)
     timers.current = []
@@ -190,6 +240,8 @@ export default function Robot() {
   const goToSleep = useCallback(() => {
     // Privacy: the conversation and everything heard or typed is forgotten as soon as the guest leaves.
     resetFlow()
+    token.current = null
+    pending.current = null
     setProfile(null)
     setCaption({ id: 0, text: '' })
     setAwake(false)
@@ -204,8 +256,9 @@ export default function Robot() {
     startMic()
   }, [startMic])
 
-  // Warm up the voices: the greeting then plays at once (Piper loads a voice on first use).
+  // Warm up the voices (Piper loads a voice on first use) and the sound files.
   useEffect(() => {
+    preloadSounds()
     prefetch(TEXT.en.hello, 'en')
     prefetch(TEXT.de.hello, 'de')
   }, [prefetch])
@@ -228,7 +281,11 @@ export default function Robot() {
 
   useEffect(() => {
     if (!awake) return
-    const limit = keyboard ? AWAY_MS.typing : scene.kind === 'card' ? AWAY_MS.card : AWAY_MS.default
+    const limit = keyboard
+      ? AWAY_MS.typing
+      : scene.kind === 'card' || scene.kind === 'qcard'
+        ? AWAY_MS.card
+        : AWAY_MS.default
     const id = setInterval(() => {
       // Any face in view (not only a close one) keeps the robot awake; nobody there = sleep.
       if (Date.now() - lastFaceAt.current < 1000) lastSeen.current = Date.now()
@@ -236,6 +293,18 @@ export default function Robot() {
     }, 1000)
     return () => clearInterval(id)
   }, [awake, keyboard, scene.kind, goToSleep])
+
+  useEffect(() => {
+    if (!awake) return
+    const id = setInterval(() => {
+      if (token.current && Date.now() - lastNearAt.current > TOKEN_AWAY_MS) {
+        token.current = null // the next person must not inherit this guest's verification
+        setChat([])
+        if (scene.kind === 'chat') setScene({ kind: 'menu' })
+      }
+    }, 500)
+    return () => clearInterval(id)
+  }, [awake, scene.kind])
 
   // ---------- conversation ----------
 
@@ -251,10 +320,17 @@ export default function Robot() {
     lastSeen.current = Date.now()
     setBusy(true)
     try {
-      const r = await api.command({ ...input, history: chat.slice(-10), lang: langRef.current })
+      const my = epoch.current
+      const r = await api.command({
+        ...input,
+        history: chat.slice(-10),
+        lang: langRef.current,
+        context: token.current ? 'chat' : 'menu',
+      })
+      if (my !== epoch.current) return
       addTrace(`${input.audio ? 'Heard' : 'Typed'}: “${short(r.text) || '—'}”`, r.trace)
+      if (input.audio) setLastHeard(r.text) // empty = "(nothing clear)"
       if (r.text) {
-        setLastHeard(r.text)
         // Answer in the guest's language (only from real sentences, not single words).
         if (r.text.split(/\s+/).length >= 2) setLang(guessLang(r.text, langRef.current))
       }
@@ -264,13 +340,11 @@ export default function Robot() {
       else if (r.action === 'call_staff')
         say(tt.staff) // mock: the real robot pages the night staff
       else if (r.action === 'decline') say(tt.decline)
-      else if (r.action === 'checkin_only')
-        say(tt.checkinOnly) // hotel questions come later
-      else if (r.action === 'answer') {
-        setScene({ kind: 'chat' })
-        say(r.reply, { voice: guessLang(r.reply, langRef.current) })
-        setChat((c) => [...c, { role: 'guest', text: r.text }, { role: 'robot', text: r.reply }])
-      } else if (r.action === 'not_heard') {
+      else if (r.action === 'question') {
+        setBusy(false)
+        await handleQuestion(r.text, input.audio)
+      } else if (r.action === 'lost_key') startLostKey()
+      else if (r.action === 'not_heard') {
         if (Date.now() - lastDidntHear.current > DIDNT_HEAR_GAP_MS) {
           lastDidntHear.current = Date.now()
           say(tt.didntHear)
@@ -279,10 +353,145 @@ export default function Robot() {
         say(tt.greet) // Apertus router, regex as fallback
       else say(tt.clarify)
     } catch {
-      say(T().error)
+      sayError(T().error)
     } finally {
       setBusy(false)
     }
+  }
+
+  /** A question about the stay: answered at once if this guest is verified, else verify first. */
+  /** Lost key: no card, so the guest says or types their room number and surname. */
+  const startLostKey = () => {
+    pending.current = null
+    purpose.current = 'key'
+    setScene({ kind: 'lostid', tries: 0 })
+    setKeyboard(profile !== 'C') // typing works too (and is all a guest who cannot speak has)
+    say(T().lostAsk)
+  }
+
+  const identifyLost = async (input: { audio?: string; text?: string }) => {
+    if (scene.kind !== 'lostid') return
+    const tries = scene.tries
+    setBusy(true)
+    try {
+      const my = epoch.current
+      const r = await api.lostIdentify(input)
+      if (my !== epoch.current) return
+      if (r.trace) addTrace('Lost key: who is it?', r.trace)
+      setLastHeard('•••') // a name and room: not for the screen
+      if (r.found && r.next === 'verify') {
+        setProfile(r.profile)
+        setKeyboard(false)
+        voiceOk.current = !r.voice_needed
+        lastStep.current = -1
+        say(T().lostThanks)
+        setScene({ kind: 'qface', session: r.session, voiceNeeded: r.voice_needed, status: null })
+      } else if (r.found) {
+        setScene({ kind: 'menu' })
+        say(T().seeReception) // no face template: the robot cannot verify this guest
+      } else if (r.reason === 'not_heard') say(T().didntHear)
+      else if (r.reason !== 'too_many' && tries + 1 < 3) {
+        setScene({ kind: 'lostid', tries: tries + 1 })
+        say(T().lostRetry)
+      } else {
+        setKeyboard(false)
+        setScene({ kind: 'menu' })
+        sayError(T().lostNotFound)
+      }
+    } catch {
+      sayError(T().error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleQuestion = async (text: string, audio?: string) => {
+    purpose.current = 'question'
+    if (token.current) return askVerified(text)
+    pending.current = { text, audio }
+    setScene({ kind: 'qcard' })
+    say(T().askCard)
+  }
+
+  /** Ask the stay agent with the token. It sees this guest's booking only. */
+  const askVerified = async (text: string, queue = false) => {
+    if (!token.current) return
+    setBusy(true)
+    try {
+      const my = epoch.current
+      const r = await api.ask(token.current, text, langRef.current)
+      if (my !== epoch.current) return // the guest left meanwhile: never speak their booking to someone else
+      addTrace(`Asked: “${short(text)}”`, r.trace)
+      setScene({ kind: 'chat' })
+      if (r.action === 'refuse') say(T().refuse[r.flag], { queue })
+      else {
+        say(r.reply, { queue, voice: guessLang(r.reply, langRef.current) })
+        setChat((c) => [...c, { role: 'guest', text }, { role: 'robot', text: r.reply }])
+      }
+    } catch (e) {
+      if (/verified|expired|401/i.test((e as Error).message)) {
+        token.current = null // the check expired: verify again
+        pending.current = { text }
+        setScene({ kind: 'qcard' })
+        say(T().askAgain, { queue })
+      } else sayError(T().error, { queue })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Code decides: face (match + liveness) and, if a voice template exists, the voice. */
+  const completeVerification = async (session: string) => {
+    setBusy(true)
+    try {
+      const my = epoch.current
+      const r = await api.verifyComplete(session)
+      if (my !== epoch.current) return
+      addTrace('Verification', [
+        { agent: 'code: face + liveness', result: r.face ? 'pass' : 'fail', ms: 0, fallback: false },
+        { agent: 'code: voice', result: r.voice ? 'pass' : 'fail', ms: 0, fallback: false },
+      ])
+      if (r.verified && r.token) {
+        token.current = r.token
+        if (purpose.current === 'key') {
+          // Mock key dispenser: the backend records a single-use spare key for this guest's room.
+          const key = await api.spareKey(r.token)
+          if (my !== epoch.current) return
+          addTrace('Spare key', [
+            { agent: 'code: key issued', result: `room ${key.room}, single use`, ms: 0, fallback: false },
+          ])
+          cheer(true)
+          say(T().keyIssued(key.room))
+          setScene({ kind: 'chat' })
+          return
+        }
+        cheer()
+        say(T().verified)
+        const q = pending.current
+        pending.current = null
+        setBusy(false)
+        if (q) await askVerified(q.text, true)
+        else setScene({ kind: 'chat' })
+      } else failVerification()
+    } catch {
+      failVerification()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const failVerification = () => {
+    pending.current = null
+    setScene({ kind: 'menu' })
+    sayError(T().verifyFailed)
+  }
+
+  /** Voice for the verification: the question itself if it was spoken, or a phrase on request. */
+  const checkVoice = async (session: string, wav: string) => {
+    const r = await api.verifyVoice(session, wav)
+    if (r.trace) addTrace('Voice check', r.trace)
+    if (r.match || !r.needed) voiceOk.current = true
+    return r
   }
 
   const question = scene.kind === 'questions' && questions ? questions[qIndex] : null
@@ -297,7 +506,6 @@ export default function Robot() {
         say(T().voiceIntro(phrase), { queue: true })
       } else {
         setScene({ kind: 'questions', ...next, face })
-        say(T().questionsIntro, { queue: true })
       }
     },
     [say, T],
@@ -316,20 +524,18 @@ export default function Robot() {
         cheer()
         say(T().voiceSaved)
         setScene({ kind: 'questions', ...next })
-        say(T().questionsIntro, { queue: true })
       } else if (current.tries + 1 < VOICE_TRIES) {
         setScene({ ...current, tries: current.tries + 1 })
         say(T().voiceRetry)
       } else {
         say(T().voiceSkip)
         setScene({ kind: 'questions', ...next })
-        say(T().questionsIntro, { queue: true })
       }
     } catch (e) {
       if (/expired|checked out|consent/i.test((e as Error).message)) {
-        say(T().cardBad)
+        sayError(T().cardBad)
         setScene({ kind: 'card' })
-      } else say(T().error)
+      } else sayError(T().error)
     } finally {
       setBusy(false)
     }
@@ -337,9 +543,26 @@ export default function Robot() {
 
   // Speech: the microphone hook cuts an utterance at the guest's pause and hands it over here.
   onHeard.current = async (wav: string) => {
-    if (!awake || busyRef.current || scene.kind === 'card' || scene.kind === 'face') return
+    if (!awake || busyRef.current) return
+    if (scene.kind === 'card' || scene.kind === 'face' || scene.kind === 'qcard' || scene.kind === 'qface') return
     lastSeen.current = Date.now()
     if (scene.kind === 'voice') return void submitVoice(wav)
+    if (scene.kind === 'lostid') return void identifyLost({ audio: wav })
+    if (scene.kind === 'qvoice') {
+      const { session, phrase } = scene
+      setBusy(true)
+      try {
+        const r = await checkVoice(session, wav)
+        setBusy(false)
+        if (voiceOk.current) return void completeVerification(session)
+        if ((r.tries_left ?? 0) > 0) say(profile === 'C' ? T().repeatAfter(phrase) : T().voiceRetry)
+        else failVerification()
+      } catch {
+        setBusy(false)
+        failVerification()
+      }
+      return
+    }
     if (scene.kind !== 'questions') return void runCommand({ audio: wav })
     if (!question) return
     if (question.id === 'secret_word' && profile !== 'C') {
@@ -355,11 +578,11 @@ export default function Robot() {
       addTrace(`Heard (answer ${qIndex + 1})`, r.trace)
     } catch {
       setBusy(false)
-      say(T().error)
+      sayError(T().error)
       return
     }
     setBusy(false)
-    setLastHeard(text)
+    setLastHeard('•••') // check-in answers are secrets for later checks: never on screen
     if (!text) return say(T().didntHear)
     submitAnswer(text, wav)
   }
@@ -376,14 +599,17 @@ export default function Robot() {
     lastSeen.current = Date.now()
     if (scene.kind === 'questions') {
       if (question) submitAnswer(text)
-    } else if (scene.kind !== 'card' && scene.kind !== 'face' && scene.kind !== 'voice') runCommand({ text })
+    } else if (scene.kind === 'lostid') identifyLost({ text })
+    else if (!['card', 'face', 'voice', 'qcard', 'qface', 'qvoice'].includes(scene.kind)) runCommand({ text })
   }
 
   // ---------- check-in step 1: room card ----------
 
   const { grab } = camera
   useEffect(() => {
-    if (!awake || scene.kind !== 'card' || !camera.active) return
+    if (!awake || (scene.kind !== 'card' && scene.kind !== 'qcard') || !camera.active) return
+    const forQuestion = scene.kind === 'qcard'
+    const startedAt = Date.now()
     let cancelled = false
     let lastBad = ''
     ;(async () => {
@@ -396,7 +622,7 @@ export default function Robot() {
             if (cancelled) return
             if (r.found && !r.valid && r.reason !== lastBad) {
               lastBad = r.reason
-              say(T().cardBad)
+              sayError(T().cardBad)
             }
             if (r.found && r.valid) {
               lastSeen.current = Date.now()
@@ -404,8 +630,24 @@ export default function Robot() {
               if (r.profile === 'B') setKeyboard(true) // text on screen + keyboard from now on
               if (r.profile === 'C') setKeyboard(false) // voice only
               cheer()
+              playCue('qr') // the room card was read
               say(T().cardOk(r.room))
-              if (r.registered || r.next === 'verify') {
+              if (forQuestion && r.next === 'verify') {
+                // Verify for the question: face with liveness now, then the voice saying fresh digits.
+                voiceOk.current = !r.voice_needed
+                lastStep.current = -1
+                setScene({ kind: 'qface', session: r.session, voiceNeeded: r.voice_needed, status: null })
+                return
+              }
+              if (forQuestion && r.registered) {
+                // Checked in, but without a face template: the robot cannot verify them.
+                pending.current = null
+                setScene({ kind: 'menu' })
+                say(T().seeReception, { queue: true })
+                return
+              }
+              if (forQuestion) say(T().notCheckedIn, { queue: true }) // not enrolled: check in first
+              if (r.registered || r.next === 'verify' || r.next === 'registered') {
                 setScene({ kind: 'registered' })
                 say(T().registered, { queue: true })
               } else if (r.next === 'enroll') {
@@ -421,13 +663,81 @@ export default function Robot() {
             // Backend hiccup: keep scanning.
           }
         }
+        if (Date.now() - startedAt > CARD_TIMEOUT_MS) {
+          // No card in sight: do not keep asking forever while someone stands there.
+          pending.current = null
+          setScene({ kind: 'menu' })
+          say(T().cardTimeout)
+          return
+        }
         await sleep(Math.max(0, CARD_GAP_MS - (performance.now() - started)))
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [awake, scene.kind, camera.active, grab, say, cheer, T, afterFace])
+  }, [awake, scene.kind, camera.active, grab, say, cheer, T, afterFace]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------- questions: face with liveness (head turns), streamed to the backend ----------
+
+  useEffect(() => {
+    if (!awake || scene.kind !== 'qface' || !camera.active) return
+    const { session, voiceNeeded } = scene
+    let cancelled = false
+    ;(async () => {
+      while (!cancelled) {
+        const started = performance.now()
+        const image = grab()
+        if (image) {
+          try {
+            const r = await api.verifyFrame(session, image)
+            if (cancelled) return
+            const st = r.status
+            lastSeen.current = Date.now()
+            if (st.state === 'running' && st.step !== lastStep.current) {
+              // Spoken guidance for each step of the challenge: look, turn, turn, look.
+              lastStep.current = st.step
+              const pose = st.steps[st.step]
+              const tt = T()
+              if (st.step === 0)
+                say(tt.verifyLook, { queue: true }) // after "Room 214, thank you"
+              else say(pose === 'left' ? tt.turnLeft : pose === 'right' ? tt.turnRight : tt.lookBack)
+              if (pose === 'left' || pose === 'right') {
+                // The turning sound plays while the guest turns: right after the instruction, not over it.
+                const step = st.step
+                speaker.whenQuiet().then(() => {
+                  if (!cancelled && lastStep.current === step) playCue('turn')
+                })
+              }
+            }
+            if (st.state === 'accepted') {
+              cheer()
+              if (voiceNeeded && !voiceOk.current) {
+                // A fresh sentence to read aloud: shown on screen, or spoken for a guest who cannot see.
+                const { text } = await api.verifyPhrase(session, langRef.current)
+                if (cancelled) return
+                setScene({ kind: 'qvoice', session, phrase: text })
+                say(profile === 'C' ? T().repeatAfter(text) : T().readAloud)
+              } else completeVerification(session)
+              return
+            }
+            if (st.state === 'rejected') {
+              addTrace('Face check', [{ agent: 'code: face + liveness', result: 'rejected', ms: 0, fallback: false }])
+              failVerification()
+              return
+            }
+          } catch {
+            failVerification()
+            return
+          }
+        }
+        await sleep(Math.max(0, VERIFY_GAP_MS - (performance.now() - started)))
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [awake, scene, camera.active, grab]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- check-in step 2: face, taken automatically once it holds still ----------
 
@@ -465,7 +775,7 @@ export default function Robot() {
         afterFace({ room: current.room, session: current.session, consent: current.consent }, true, profile ?? 'A')
       } catch (e) {
         if (/expired|checked out|consent/i.test((e as Error).message)) {
-          say(T().cardBad)
+          sayError(T().cardBad)
           setScene({ kind: 'card' })
         } else {
           say(T().faceRetry)
@@ -492,7 +802,11 @@ export default function Robot() {
         setQuestions(r.questions)
         setQIndex(0)
       })
-      .catch(() => !cancelled && say(T().error))
+      .catch(() => {
+        if (cancelled) return
+        sayError(T().error)
+        setScene({ kind: 'card' }) // session gone (e.g. expired): show the card again
+      })
       .finally(() => !cancelled && setBusy(false))
     return () => {
       cancelled = true
@@ -542,7 +856,7 @@ export default function Robot() {
           setKeyboard(false)
           setScene({ kind: 'done' })
           cheer(true)
-          say(T().done)
+          later(1800, () => say(T().done)) // after the jingle
           waitForLeave.current = true // when this guest steps away and comes back: a fresh greeting
         }
       } else {
@@ -552,9 +866,9 @@ export default function Robot() {
       }
     } catch (e) {
       if (/expired|checked out/i.test((e as Error).message)) {
-        say(T().cardBad)
+        sayError(T().cardBad)
         setScene({ kind: 'card' })
-      } else say(T().error)
+      } else sayError(T().error)
     } finally {
       setBusy(false)
     }
@@ -576,9 +890,22 @@ export default function Robot() {
   const look = presence.last?.faces ? (0.5 - presence.last.x) * 2.4 : 0
   const typingSecret = question?.id === 'secret_word' && profile !== 'C'
   const listening =
-    awake && someoneHere && !busy && !speaker.busy && scene.kind !== 'card' && scene.kind !== 'face' && !typingSecret
+    awake &&
+    someoneHere &&
+    !busy &&
+    !speaker.busy &&
+    !['card', 'face', 'qcard', 'qface'].includes(scene.kind) &&
+    !typingSecret
   const keyboardOn =
-    awake && keyboard && profile !== 'C' && scene.kind !== 'card' && scene.kind !== 'face' && scene.kind !== 'voice'
+    awake && keyboard && profile !== 'C' && !['card', 'face', 'voice', 'qcard', 'qface', 'qvoice'].includes(scene.kind)
+  // "Your turn": a short synth cue each time the robot starts listening (after it has spoken).
+  useEffect(() => {
+    if (!listening || profile === 'B') return // B cannot hear it; the caption says what to do
+    if (Date.now() - lastCue.current < LISTEN_CUE_GAP_MS) return
+    lastCue.current = Date.now()
+    playCue('listen')
+  }, [listening]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Text on screen for guests who cannot hear (type B), and for anyone who chose the keyboard.
   const showCaption = awake && !!caption.text && (profile === 'B' || keyboard)
 
@@ -641,6 +968,21 @@ export default function Robot() {
               </motion.p>
             )}
           </AnimatePresence>
+          <AnimatePresence>
+            {scene.kind === 'qvoice' && profile !== 'C' && (
+              <motion.div
+                key={scene.phrase}
+                className="readcard"
+                initial={{ opacity: 0, y: 16, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, transition: { duration: 0.15 } }}
+                transition={{ type: 'spring', stiffness: 300, damping: 24 }}
+              >
+                <span className="readcard__label">{t.readLabel}</span>
+                <span className="readcard__text">{scene.phrase}</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
           {scene.kind === 'face' && !facePassed && (
             <motion.span
               className="faceprogress"
@@ -692,6 +1034,20 @@ export default function Robot() {
               maxLength={question ? 80 : 500}
             />
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {SHOW_HEARD && awake && lastHeard !== null && Date.now() - heardAt < HEARD_SHOWN_MS && (
+          <motion.p
+            key={heardAt}
+            className="heard"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+          >
+            <span className="heard__label">Heard</span> {lastHeard ? `“${lastHeard}”` : '(nothing clear)'}
+          </motion.p>
         )}
       </AnimatePresence>
 

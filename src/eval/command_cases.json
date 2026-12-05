@@ -101,32 +101,32 @@
     [
       "When is breakfast?",
       "en",
-      "checkin_only"
+      "question"
     ],
     [
       "Where is the gym?",
       "en",
-      "checkin_only"
+      "question"
     ],
     [
       "How do I get to the train station?",
       "en",
-      "checkin_only"
+      "question"
     ],
     [
       "Wie ist das WLAN-Passwort?",
       "de",
-      "checkin_only"
+      "question"
     ],
     [
       "Wann gibt es Frühstück?",
       "de",
-      "checkin_only"
+      "question"
     ],
     [
       "Gibt es hier ein Restaurant?",
       "de",
-      "checkin_only"
+      "question"
     ],
     [
       "I need to talk to a person.",
@@ -177,6 +177,26 @@
       "Guten Abend!",
       "de",
       "greet"
+    ],
+    [
+      "I lost my key card.",
+      "en",
+      "lost_key"
+    ],
+    [
+      "I locked myself out of my room.",
+      "en",
+      "lost_key"
+    ],
+    [
+      "Ich habe meinen Schlüssel verloren.",
+      "de",
+      "lost_key"
+    ],
+    [
+      "Meine Karte ist weg.",
+      "de",
+      "lost_key"
     ]
   ]
 }

@@ -319,3 +319,45 @@
     grid-template-columns: 1fr;
   }
 }
+
+.tfield select {
+  min-height: 56px;
+  padding: 0 14px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--night);
+  color: var(--text);
+  font-size: 1.1rem;
+}
+
+.newguest__breakfast {
+  align-self: end;
+  min-height: 56px;
+}
+
+.gcard__stay {
+  margin: -6px 0 0;
+  font-size: 0.85rem;
+  color: var(--mist);
+}
+
+.tfield select {
+  min-height: 56px;
+  padding: 0 14px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--night);
+  color: var(--text);
+  font-size: 1.1rem;
+}
+
+.newguest__breakfast {
+  align-self: end;
+  min-height: 56px;
+}
+
+.gcard__stay {
+  margin: -6px 0 0;
+  font-size: 0.85rem;
+  color: var(--mist);
+}

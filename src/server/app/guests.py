@@ -47,6 +47,11 @@ class Guest:
     voice: np.ndarray | None = None
     voice_samples: int = 0
     voice_at: str | None = None
+    # Mock booking (booking.py): dates, room type, breakfast. Shown to the stay agent only
+    # after this guest is verified at the robot.
+    booking: dict = field(default_factory=dict)
+    # Single-use spare keys handed out by the robot after a verified "lost key" request (mock).
+    spare_keys: int = 0
 
     @property
     def enrolled(self) -> bool:
@@ -67,10 +72,17 @@ class GuestStore:
         self._lock = Lock()
 
     def add(
-        self, card: Card, name: str = "", consent_face: bool = False, consent_voice: bool = False, profile: str = "A"
+        self,
+        card: Card,
+        name: str = "",
+        consent_face: bool = False,
+        consent_voice: bool = False,
+        profile: str = "A",
+        booking: dict | None = None,
     ) -> Guest:
         with self._lock:
             guest = self._guests[card.user_id] = Guest(card, name, profile, consent_face, consent_voice)
+            guest.booking = booking or {}
         return guest
 
     def get(self, user_id: str) -> Guest | None:
@@ -111,6 +123,17 @@ class GuestStore:
                 guest.answers[question_id] = checkin.normalise(answer)
             return guest
 
+    def in_room(self, room: str) -> list[Guest]:
+        with self._lock:
+            return [g for g in self._guests.values() if g.card.room == room]
+
+    def add_spare_key(self, user_id: str) -> Guest | None:
+        with self._lock:
+            guest = self._guests.get(user_id)
+            if guest:
+                guest.spare_keys += 1
+            return guest
+
     def remove(self, user_id: str) -> bool:
         with self._lock:
             return self._guests.pop(user_id, None) is not None
@@ -126,6 +149,7 @@ class EnrollSession:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created: float = field(default_factory=time.monotonic)
     used: bool = False  # face saved
+    voice_samples: int = 0  # at most 2 per check-in (the sentence and the spoken answer)
     questions: list[str] = field(default_factory=list)
     answered: set[str] = field(default_factory=set)
     ttl: int = 600  # typing two answers takes a while
@@ -187,6 +211,15 @@ class VerifySession:
     frames: int = 0  # straight-ahead frames with a face
     matches: int = 0
     final: dict | None = None
+    # Voice: checked when the guest has a voice template (main.verify_voice); up to 3 samples.
+    voice_needed: bool = False
+    voice_ok: bool = False
+    voice_tries: int = 0
+    voice_similarity: float | None = None
+    # Key words of the fresh sentence shown on screen (checkin.read_phrase): a lobby recording does not fit.
+    voice_words: list[str] = field(default_factory=list)
+    granted: bool = False  # /complete issues one token per session
+    _none_run: int = field(default=0, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False)
 
     @property
@@ -198,19 +231,30 @@ class VerifySession:
             return HOLD["first"]
         return HOLD["last"] if self.step == len(self.steps) - 1 else HOLD["turn"]
 
-    def record(self, yaw: float | None, match: bool) -> tuple[str, dict]:
-        """Adds one frame (yaw None = no face). Returns the frame's pose and the status."""
+    def record(self, yaw: float | None, similarity: float | None, faces: int = 1) -> tuple[str, dict]:
+        """Adds one frame (yaw None = no face). Returns the frame's pose and the status.
+        Every frame must be the guest: straight frames at the full SFace threshold, turned frames
+        at a lower one. Two faces in view count as off target; a gap with no face restarts."""
+        match = similarity is not None and similarity >= config.SFACE_THRESHOLD
+        turn_match = similarity is not None and similarity >= config.VERIFY_TURN_MIN_SIM
         with self._lock:
             if self.started is None:
                 self.started = time.monotonic()
             pose = pose_of(yaw, self.baseline)
             if self.finished:
                 return pose, self.final
+            if pose == "none":
+                self._none_run += 1
+                if self._none_run >= config.VERIFY_GAP_FRAMES and self.step > 0:
+                    self.step, self.streak = 0, 0  # face left the camera: start over (no photo swaps)
+            else:
+                self._none_run = 0
             if pose == "straight":
                 self.frames += 1
                 self.matches += match
             expected = self.steps[self.step]
-            on_target = pose == expected and (expected != "straight" or match)
+            same_person = match if expected == "straight" else turn_match
+            on_target = pose == expected and same_person and faces == 1
             self.streak = self.streak + 1 if on_target else 0
             if self.step == 0:
                 self._first_yaws = (self._first_yaws + [yaw])[-self.streak :] if on_target else []
@@ -284,4 +328,8 @@ class SessionStore:
 
     def get(self, session_id: str) -> Session | None:
         with self._lock:
-            return self._sessions.get(session_id)
+            s = self._sessions.get(session_id)
+            if s and time.monotonic() - s.created >= getattr(s, "ttl", self.TTL):
+                del self._sessions[session_id]  # expired
+                return None
+            return s

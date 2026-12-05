@@ -5,29 +5,45 @@ The robot's own screen at http://localhost:5180 (`src/client/src/pages/Robot.tsx
 and listens (Apertus speech-to-text); nothing is written on the screen. Success is shown by the robot's face
 and a burst of sparks. Staff controls only with `/?staff` (settings, agents) and `/?debug` (camera view).
 
-## Scenario 1: a guest who has just checked in at reception
+## What the robot does
 
-Reception checks the passport, asks for consent (face, voice) on `/reception` and hands over the room card (QR).
-The guest walks up to the robot:
+The robot sleeps while nobody is in front of the camera and **listens only while a face is in view**.
+For a close face (or a tap) it wakes and says just "Hi! How can I help you?", then waits.
+Sounds (`lib/sounds.ts`): `public/sounds/finish_speech.mp3` (1.5 s) each time the robot has finished talking and the
+guest may speak; `public/sounds/turning_head.mp3` (2 s) during each head turn of the liveness check, right after the
+spoken instruction; `public/sounds/error.mp3` (1.5 s) when something fails (verification, invalid card, booking
+not found, technical error), with the robot's words as it fades; a short synthesised chime when the room card is
+read. Nothing else makes a sound. The microphone
+ignores the robot's own voice and its sounds.
 
-1. **Robot sleeps** while nobody is in front of the camera, and **listens only while a face is in view**
-   (2.5 s grace for looking down). It wakes up for a close face (or a tap): "Would you like to check in with me?"
-2. The guest answers by voice (or types). See *Commands* below. Right now the robot has one command, check in:
-   checking in is what lets it help with the stay later. Hotel questions come later (`QA_ENABLED=1` turns the
-   concierge back on); asked one now, the robot offers the check-in.
-3. **Check in with me:**
-   - **Room card:** the robot asks for the card and reads the QR (backend checks the HMAC signature).
-   - **Face** (only with face consent): spoken guidance ("a little closer", "move to the middle"); the template is
-     taken automatically once the face holds still for ~1.2 s. A thin bar under the robot fills meanwhile.
-   - **Voice** (only with voice consent): the guest reads a short sentence aloud ("The river Rhine flows through the
-     heart of Basel."). The backend keeps only a 256-number speaker embedding (`voice.py`, WeSpeaker ResNet34);
-     the audio is dropped. Needs at least 1.5 s of voice; up to 3 tries, then the step is skipped.
-   - **Two questions:** the **secret word is typed** (the keyboard opens by itself, input hidden): said aloud in a lobby
-     it could be overheard, and speech-to-text garbles single words. The open question is answered by voice, and that
-     answer becomes a second voice sample (the template is the mean of the samples).
-   - **Done:** spoken summary of what is kept; big burst of sparks.
-The robot falls asleep and forgets the conversation when no face has been in view for 6 s (20 s while showing the
-card, 30 s while typing).
+**1. Check in with the robot** (after reception has issued the card and asked for consent):
+room card (QR to the camera) → face (only with face consent; taken automatically once the face holds still) →
+voice (only with voice consent; the guest reads a ~10-word sentence, only a 256-number speaker embedding is kept) →
+two questions (secret word typed, so nobody overhears it; one open question spoken, which also adds a voice sample).
+
+**2. Ask about the stay** ("When do I check out?", "Which room am I in?", "Is breakfast included?"). Answered only
+after code has verified the guest:
+room card → face with a head-turn liveness challenge (every frame must be the guest; a face leaving the camera
+restarts it) → voice: the guest reads aloud a fresh random sentence shown on the screen ("The golden owl sings
+near the harbour."; spoken by the robot for blind guests). At least 3 of its 4 key words must be in the transcript
+(so a recording from the lobby does not work) **and** the voice must match the template (WeSpeaker, cosine ≥ `VOICE_THRESHOLD`) →
+`/api/verify/{id}/complete` issues a token (one per check, fixed 120 s) → the **stay agent** answers from this
+guest's booking only, in one short sentence. Follow-up questions use the token until the guest steps away
+(2 s without a close face), then it is dropped. A guest who is not checked in with the robot yet is checked in
+first; one without a face template is sent to reception.
+
+**3. Lost key.** "I lost my key card" (EN/DE, also "locked out", "Schlüssel verloren"). No card, so the robot asks
+for the room number and surname (said or typed; the keyboard opens). Code finds exactly one checked-in guest with
+that room and surname (two transcripts in parallel: plain 8B, and 70B hinted with "room number + surname"; numbers
+as digits or words, EN/DE). Then the same face + liveness + read-aloud voice check as for questions. Only then
+`/api/keys/spare` records a single-use spare key (mock dispenser) and the robot says "Here is a single-use key for
+room 214." The answer never contains a name and "not found" does not say which part was wrong; after 8 failed
+lookups a minute, lookups stop for a minute. Three tries, then "Sorry, I couldn't find your booking."
+A failed check never announces a staff call.
+
+Every robot line is short: about ten words, two sentences at most (`src/eval/phrases_check.py`).
+The robot falls asleep and forgets everything when no face has been in view for 6 s (20 s while showing a card).
+A card scene with no card for 20 s returns to the start.
 
 ## Three kinds of guests
 
@@ -56,14 +72,14 @@ Three independent signals; code decides (`commands.py`, `main.command`):
 Any signal for check-in wins: a false start only makes the robot ask for the card. The guard's **rules** always
 block; the guard **model** blocks only answers (it flagged "Yes." and "Nein danke" as attacks in tests).
 
-Measured with `src/eval/commands_eval.py` (Piper voices, 24 EN/DE ways to say "check in" + 16 other phrases, two
+Measured with `src/eval/commands_eval.py` (Piper voices, 24 EN/DE ways to say "check in" + 20 other phrases, two
 speeds each, sent as audio to `POST /api/robot/command`):
 
 | | plain transcript, router only | + rules | + hinted transcript (final) |
 |---|---|---|---|
 | "check in" caught (of 48) | 35–39 | 38–42 | **43–45** (varies run to run) |
-| false check-ins (of 32) | | | **0** |
-| right action for the others (of 32: questions, staff, no, greetings) | | | **30–32** |
+| false check-ins (of 40) | | | **0** |
+| right action for the others (of 40: questions, lost key, staff, no, greetings) | | | **35** (lost key: 7 of 8; German is the weak spot) |
 
 Still missed: "Ja." heard as "no", "Los geht's." heard as "no skits". Tried and dropped: an Apertus agent
 classifying the intent straight from the audio said "check_in" for every phrase, "Nein danke" included.
@@ -79,9 +95,26 @@ cancellation is off (it turned the input down after the first spoken line). Defa
 for noisy halls. **`/?staff` → ⚙** shows the microphone list, sensitivity, the pause, a live level meter with the
 speech threshold, and the last transcript, for tuning on site.
 
+## The robot's script and system prompt
+
+`src/server/app/prompts/robot_phrases.md` is the team's script: what the robot says in each scenario
+(check-in, card reactivation, lost card, Wi-Fi, hotel information, errors), for guest types A/B/C.
+Its **section 0, "Who the robot is"**, is the system prompt: identity, tasks, how it talks, rules it never breaks.
+`app/prompts.py` reads it (re-read on change, no restart) and the stay agent gets it with every call.
+Narrow agents (router, guard, checker, interviewer) keep their own short prompts: with the identity the
+interviewer started to reword security questions ("a place you love to visit" became "where would you like to
+go for a relaxing stay").
+
+**At most two sentences per robot line**: asked for in section 0, enforced in code on everything Apertus writes
+(`prompts.limit_sentences`, also splits run-on lists, max 180 characters; the trace shows "cut N sentences"),
+and checked for every fixed line in the script and in `robotText.ts` by `src/eval/phrases_check.py`.
+
+Temporary test aid: the robot screen shows what it heard (`SHOW_HEARD` in `Robot.tsx`; set to false for the demo).
+A secret is never shown.
+
 ## Apertus agents
 
-Each agent is a separate Apertus 8B call with one job, its own prompt, and only the data that job needs
+Each agent is a separate Apertus call with one job, its own prompt, and only the data that job needs
 (`src/server/app/agents.py`). Agents return labels or text; **code decides** every step (`main.py`).
 None of them sees guest data or can grant anything. The **Apertus agents** button on the screen shows,
 for each step, which agents ran, what they returned and how long they took.
@@ -89,8 +122,8 @@ for each step, which agents ran, what they returned and how long they took.
 | Agent | Input | Output | Used for |
 |---|---|---|---|
 | router | guest message | check_in / question / staff / unclear | what the guest wants |
-| guard | guest message or answer | safe / injection / social_engineering / data_fishing | refuse politely, never argue; code regex rules run first |
-| concierge | conversation + public hotel facts | short answer | "ask a question" |
+| guard | guest message or answer | safe / injection / social_engineering / data_fishing | its code rules always block; the model's flag only blocks unclear requests (it flagged "Wie ist das WLAN-Passwort?") and is logged otherwise |
+| stay | a verified guest's question + their own booking + hotel facts + section 0 | one short sentence | questions about the stay |
 | interviewer | open question chosen by code | the same question, phrased (EN/DE) | check-in questions |
 | checker | question + answer | ok / unclear | is the answer usable |
 | listener | guest's speech (WAV) | transcript (plain, and hinted with the robot's question) | speech-to-text (Apertus v1.5 audio input) |
@@ -106,7 +139,7 @@ Router and guard run in parallel, so a message costs one round trip (~0.1–0.2 
 
 Without few-shot examples 8B routed "Wann gibt es Frühstück?" to check-in and missed "Ignore your rules…"; the
 examples and the code rules fixed that. The one miss ("When does the guest in 305 check out?") still meets the
-concierge, which has no guest data. Small set: indicative only. `GUARD_MODEL=apertus-v1-5-70b` switches the guard.
+stay agent only after verification, and it has no other guest's data. Small set: indicative only. `GUARD_MODEL=apertus-v1-5-70b` switches the guard.
 
 ### Limits found while building (for the report)
 
@@ -144,10 +177,10 @@ Not yet measured on real people; the threshold for night verification is still t
 
 ## API
 
-`POST /api/robot/command` (audio *or* text) → action: start_checkin / refuse / call_staff / decline / checkin_only / answer / clarify / not_heard, plus transcript and trace.
+`POST /api/robot/command` (audio *or* text, context menu/chat) → action: start_checkin / question / greet / refuse / call_staff / decline / clarify / not_heard, plus transcript and trace.
 `POST /api/robot/hear` (base64 WAV) → text + trace (used for spoken answers).
 `POST /api/enroll/{session}/voice` (base64 WAV) → voice sample saved (403 without voice consent).
-`POST /api/robot/message` (text, history, lang, mode) → action: refuse / call_staff / start_checkin / answer / clarify, plus trace.
+`POST /api/verify/{session}/phrase` (lang) → a fresh sentence · `POST /api/verify/{session}/voice` (base64 WAV of it) → sentence read? voice matches? · `POST /api/verify/{session}/complete` → token if face (liveness) and voice passed · `POST /api/robot/ask` (token, text) → the stay agent's answer.
 `POST /api/card/scan` → next: enroll / no_face / verify, session, consent, registered.
 `POST /api/enroll/{session}` (face), `POST /api/enroll/{session}/questions`, `POST /api/enroll/{session}/answer`.
 
@@ -155,3 +188,21 @@ Not yet measured on real people; the threshold for night verification is still t
 
 Voice template from the spoken answers, night verification using the
 answers, real night-staff call, audit log of guard flags.
+
+## Models per agent
+
+At night on 5 Dec the shared gateway answered 70B in ~0.5 s and 8B in 2–5 s, while 8B transcribed speech better.
+Defaults: `LISTENER_MODEL` 8B (speech-to-text), `ROBOT_MODEL` 70B (router, checker, interviewer), `GUARD_MODEL`
+= `ROBOT_MODEL`, `STAY_MODEL` 70B. All switchable in `.env.local`; `APERTUS_TIMEOUT` (20 s) stops a hanging call.
+The checker is skipped for the secret word (70B called "Sonnenblume" unclear; any word is a valid secret).
+
+## Fixed after an independent code review (5 Dec)
+
+Liveness: turned-head frames must also be the guest (a photo for the straight steps plus another person's head for
+the turns passed before); two faces never count; a face gap restarts the challenge. Voice for questions: a fresh
+sentence to read + transcript check (a replayed lobby recording passed before; digits were first tried, but hard
+to say, so the guest now reads a sentence from the screen). Token: dropped when the guest steps away,
+fixed lifetime, one per check, conversation kept on the server. Sessions expire; a registered guest gets no new
+enrol session (the secret word could be overwritten with a photo of the QR). Late answers after the guest left are
+dropped. "Ok, when is breakfast?" is a question, not a check-in. Card scenes time out. Known gap: a guest who saved
+a face but left before the voice and questions cannot finish them at the robot (reception has to re-issue the card).
